@@ -1,0 +1,186 @@
+// psf_set.hpp - merges PSF files of several twists z and several requests, and checks that they belong together
+
+#ifndef _nrg_mpvertex_psf_set_hpp_
+#define _nrg_mpvertex_psf_set_hpp_
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
+#include <mpnrg/psf_file.hpp>
+
+#include "correlators.hpp"
+
+namespace NRG::Mpvertex {
+
+using Complex = std::complex<double>;
+using mpnrg::PsfEntry;
+using mpnrg::PsfFile;
+
+inline constexpr double same_z = 1e-9; // twists closer than this are the same
+
+// All PSFs of one twist.
+struct Twist {
+  double z = 0;
+  std::string snapshot; // fingerprint of the calculation, if the files have one
+  std::map<OperatorNames, PsfEntry> entries;
+
+  [[nodiscard]] const PsfEntry &at(const OperatorNames &names) const {
+    const auto it = entries.find(names);
+    if (it == entries.end()) throw std::runtime_error(fmt::format("The PSF of ({}) is missing for z={}.", fmt::join(names, " "), z));
+    return it->second;
+  }
+  [[nodiscard]] Complex expectation_value(const std::string &name) const { return at({name}).weights.front(); }
+};
+
+struct PsfSet {
+  PsfFile header; // parameters and grid common to all files, without operators and entries
+  std::vector<Twist> twists; // in increasing order of z
+};
+
+struct NamedPsfFile {
+  std::string name;
+  PsfFile file;
+};
+
+namespace detail {
+
+template<typename T>
+void require_equal(const T &value, const T &reference, const std::string &what, const std::string &name, const std::string &reference_name) {
+  if (!(value == reference))
+    throw std::runtime_error(fmt::format("{} is {} in {} and {} in {}.", what, value, name, reference, reference_name));
+}
+
+// Rounding in the last digits, e.g. after a conversion of units, is not a difference.
+inline void require_close(const double value, const double reference, const std::string &what, const std::string &name,
+                          const std::string &reference_name) {
+  if (!(std::abs(value - reference) <= 1e-12 * std::max(std::abs(value), std::abs(reference))))
+    throw std::runtime_error(fmt::format("{} is {:.17g} in {} and {:.17g} in {}.", what, value, name, reference, reference_name));
+}
+
+inline void check_sum(const PsfEntry &entry, const std::string &name) {
+  if (entry.connected) return; // the convention for total_weight then depends on what was subtracted
+  Complex sum = 0.0;
+  double scale = std::abs(entry.total_weight);
+  for (const auto &w : entry.weights) {
+    if (!std::isfinite(w.real()) || !std::isfinite(w.imag()))
+      throw std::runtime_error(fmt::format("{}: a weight of ({}) is not finite.", name, fmt::join(entry.operators, " ")));
+    sum += w;
+    scale += std::abs(w);
+  }
+  if (!(std::abs(sum - entry.total_weight) <= 1e-9 * scale))
+    throw std::runtime_error(fmt::format("{}: the weights of ({}) do not add up to the total weight.", name, fmt::join(entry.operators, " ")));
+}
+
+} // namespace detail
+
+[[nodiscard]] inline PsfSet merge_psf_files(const std::vector<NamedPsfFile> &files) {
+  if (files.empty()) throw std::runtime_error("No PSF files.");
+  const auto &[first_name, first] = files.front();
+  PsfSet set;
+  set.header = first;
+  set.header.operators.clear();
+  set.header.entries.clear();
+  if (first.symtype != "QSZ") throw std::runtime_error(fmt::format("{}: symmetry type {}, only QSZ is supported.", first_name, first.symtype));
+  if (first.interaction != supported_interaction)
+    throw std::runtime_error(fmt::format("{}: the operators q are defined with '{}', expected '{}'.", first_name, first.interaction, supported_interaction));
+  if (!(first.T > 0.0)) throw std::runtime_error(fmt::format("{}: T={} is not positive.", first_name, first.T));
+  std::map<std::string, std::pair<mpnrg::PsfOperator, std::string>> operators;
+  for (const auto &named : files) {
+    const auto &name = named.name;
+    const auto &file = named.file;
+    const auto equal = [&name, &reference_name = first_name](const auto &a, const auto &b, const std::string &what) {
+      detail::require_equal(a, b, what, name, reference_name);
+    };
+    const auto close = [&name, &reference_name = first_name](const double a, const double b, const std::string &what) {
+      detail::require_close(a, b, what, name, reference_name);
+    };
+    equal(file.symtype, first.symtype, "The symmetry type");
+    equal(file.interaction, first.interaction, "The interaction");
+    equal(file.complex_scalar, first.complex_scalar, "The use of complex matrices");
+    equal(file.binned, first.binned, "The use of bins");
+    close(file.T, first.T, "T");
+    close(file.U, first.U, "U");
+    close(file.Lambda, first.Lambda, "Lambda");
+    if (file.binned) {
+      equal(file.n_dec, first.n_dec, "The number of grid points per decade");
+      equal(file.M, first.M, "The number of grid points M");
+      for (std::size_t i = 0; i < file.grid_points.size(); i++) close(file.grid_points[i], first.grid_points[i], "A grid point");
+    }
+    for (const auto &op : file.operators) {
+      const auto [it, inserted] = operators.try_emplace(op.name, op, name);
+      if (!inserted && !(it->second.first == op))
+        throw std::runtime_error(fmt::format("The quantum numbers of {} differ in {} and {}.", op.name, name, it->second.second));
+    }
+
+    auto twist = std::find_if(set.twists.begin(), set.twists.end(), [z = file.z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
+    if (twist == set.twists.end()) twist = set.twists.insert(set.twists.end(), Twist{file.z, "", {}});
+    if (const auto it = file.strings.find("snapshot"); it != file.strings.end()) {
+      if (!twist->snapshot.empty() && twist->snapshot != it->second)
+        throw std::runtime_error(fmt::format("{} belongs to another calculation (snapshot) than the other files with z={}.", name, file.z));
+      twist->snapshot = it->second;
+    }
+    for (const auto &entry : file.entries) {
+      detail::check_sum(entry, name);
+      if (!twist->entries.emplace(entry.operators, entry).second)
+        throw std::runtime_error(
+          fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(entry.operators, " "), file.z));
+    }
+  }
+  std::sort(set.twists.begin(), set.twists.end(), [](const Twist &a, const Twist &b) { return a.z < b.z; });
+  return set;
+}
+
+// Throws an exception that lists all missing PSFs.
+inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &required) {
+  std::string missing;
+  for (const auto &twist : set.twists)
+    for (const auto &names : required)
+      if (!twist.entries.contains(names)) missing += fmt::format("\n  z={}: {}", twist.z, fmt::join(names, " "));
+  if (!missing.empty()) throw std::runtime_error("PSFs are missing (nrg-mpvertex --request writes the list of all that are needed):" + missing);
+}
+
+// Twists that are equally weighted in the average must be equally spaced, modulo 1.
+[[nodiscard]] inline bool equally_spaced(const std::vector<Twist> &twists) {
+  const auto count = static_cast<double>(twists.size());
+  for (std::size_t i = 0; i < twists.size(); i++) {
+    const double next = i + 1 < twists.size() ? twists[i + 1].z : twists.front().z + 1.0;
+    if (std::abs(next - twists[i].z - 1.0 / count) > 1e-6) return false;
+  }
+  return true;
+}
+
+// Largest deviation from the equal-time anticommutators {d,d^dag} = 1, {q,d^dag}, {d,q^dag} = contact, {q,q^dag} = U^2 n = U contact,
+// each in units of the natural scale 1, U or U^2. It tests normalization, signs and completeness of the fermionic PSFs.
+[[nodiscard]] inline double sum_rule_residual(const Twist &twist, const double U) {
+  double residual = 0.0;
+  const auto compare = [&residual, &twist](const Correlator &correlator, const Complex expected, const double scale) {
+    Complex sum = 0.0;
+    for (const auto &ordering : orderings(correlator))
+      for (const auto &w : twist.at(ordering.operators).weights) sum += w;
+    const double deviation = std::abs(sum - expected);
+    if (deviation > 0.0) residual = std::max(residual, scale > 0.0 ? deviation / scale : deviation);
+  };
+  for (const auto spin : both_spins) {
+    const auto c       = self_energy_correlators(spin);
+    const auto hartree = twist.expectation_value(c.hartree);
+    compare(c.G, 1.0, 1.0);
+    compare(c.F_L, hartree, std::abs(U));
+    compare(c.F_R, std::conj(hartree), std::abs(U));
+    compare(c.I, U * hartree, U * U);
+  }
+  return residual;
+}
+
+} // namespace NRG::Mpvertex
+
+#endif

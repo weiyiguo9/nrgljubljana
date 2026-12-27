@@ -32,6 +32,7 @@ directories, one for each twist $z$, run it in their parent directory.
 | `kk` | Kramers–Kronig transformation | [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/kk/README.md) |
 | `hilb` | Hilbert transformation, lattice Green function of DMFT | [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/hilb/README.md) |
 | `nrg-selfenergy` | Self-energy from FDM correlators | [Self-energy extraction](solver-workflow.md#self-energy-extraction) |
+| `nrg-mpvertex` | Self-energy and four-point vertex from partial spectral functions | [below](#nrg-mpvertex), [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md) |
 | `resample` | Interpolation of a table on a new grid | [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/resample/README.md) |
 | `integ`, `integrate`, … | Integrals of tabulated functions | [below](#integ), [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/integ/README.md) |
 | `intavg` | Average of text tables over runs | [below](#intavg) |
@@ -56,6 +57,7 @@ together with their defaults.
 | `tdavg` | `td-avg.dat`, or `<input>.avg.dat` |
 | `intavg`, `binavg` | the name of the input, in the working directory |
 | `nrg-selfenergy` | `sigma.dat`, or the file given with `--out` |
+| `nrg-mpvertex` | `mpvertex.h5`, or the file given with `--output` |
 
 **Exit status.** All programs return 0 after a successful calculation, otherwise another value. Some end with status 134 (`Abort trap`, `terminating due to uncaught
 exception`) after an unknown option or a wrong input file; this is an error of usage.
@@ -247,6 +249,18 @@ writes $G(i\omega_n)=\sum_jw_j/(i\omega_n-\omega_j)$ for the first 100 fermionic
   $\rho=-\mathrm{Im}\thinspace G^R/\pi$ multiply the result by $-\pi$; for a complex $\rho_{AB}$ do this for both parts. The frequency grid must be symmetric.
 - [`hilb`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/hilb/README.md#dmft-self-energy-conversion) writes the Green function only with `-G`. Without it both components
   in the output files of the DMFT mode are divided by $-\pi$.
+
+## `nrg-mpvertex`
+
+```sh
+nrg-mpvertex --request psf.request
+nrg-mpvertex 1/psf.h5 2/psf.h5 3/psf.h5 4/psf.h5
+```
+
+The first command writes the list of the partial spectral functions that `nrg` has to calculate with `mpnrg=psf`. The second one merges the results of
+several $z$ and calculates the self-energies, the class $K_1$ of the four-point vertex, and the vertex up to the order $U^2$, on Matsubara and on
+real (Keldysh) frequencies. The output is [`mpvertex.h5`](hdf5-output.md#mpvertexh5). The
+[guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md) has the options, the definitions and the broadening.
 
 ## Tables
 

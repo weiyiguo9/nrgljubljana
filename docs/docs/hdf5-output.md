@@ -81,6 +81,43 @@ after reading the chain length from `data`.
 With the symplectic symmetry types, the group `structure/<I>` also contains the arrays `local_multiplets`
 and `fusion_copies`, with zero-based numbers for each element of `ancestors`.
 
+## `mpvertex.h5`
+
+[`nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md) writes this file. The guide of the program
+defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `down`, `<r>` is `t`, `p` or `a`, and
+`<spins>` the spins of the four legs, e.g. `up,up,down,down`. Energies have the unit of the parameters of the model.
+
+| Dataset | Content |
+| --- | --- |
+| `meta/schema_version` | Version of this layout, 1 |
+| `meta/{T,U,Lambda,interaction}` | Parameters from the input files |
+| `meta/z` | Values of $z$ |
+| `meta/representation` | `binned` or `poles` |
+| `meta/inputs`, `meta/settings/<name>` | Input files and options, as text |
+| `diagnostics/sum_rule_residual` | Largest violation of the anticommutators of $d$ and $q$ |
+| `diagnostics/detailed_balance_residual` | Largest violation of detailed balance, relative to the weight; includes the effect of the bins |
+| `diagnostics/clamped_weight` | Largest fraction of a PSF beyond the grid |
+| `diagnostics/negative_static_weight` | Negative connected weight at zero energy, relative to the disconnected part; 0 if there is none |
+| `diagnostics/fluctuation_dissipation_residual` | Relative violation of the fluctuation-dissipation relation by $\Sigma_S$; only with `keldysh` |
+| `hartree/<s>` | $H$ |
+| `<f>/fermionic`, `<f>/bosonic` | Frequencies $\omega$ (for `matsubara` without the factor $i$) |
+| `<f>/<s>/{G,F_L,F_R,I}` | Correlators, one row per fermionic frequency |
+| `<f>/<s>/{Sigma_S,Sigma_L,Sigma_R}` | Self-energies including $H$, one row per fermionic frequency |
+| `<f>/<s>/{condition_G,condition_Sigma_S}` | Condition numbers, one per fermionic frequency |
+| `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins. |
+| `<f>/vertex/channel` | Parametrization `t`, `p` or `a` |
+| `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ (also used for $\nu'$) and transfer frequencies $\omega$ |
+| `<f>/vertex/bare/<spins>` | $\Gamma_{\rm bare}$ without the Keldysh factor $1/2$ |
+| `matsubara/vertex/<n>/<spins>` | $\Gamma$ including $\Gamma_{\rm bare}$, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
+| `keldysh/vertex/<n>/<spins>/<k>` | The same for the Keldysh component `<k>`, `1111` to `2222` |
+
+Except for the frequencies, `hartree`, `bare`, `diagnostics`, `meta` and the condition numbers all values are complex. They are stored
+like in `raw.h5`, with the imaginary part in a dataset with the suffix `-imag`.
+On Matsubara frequencies the tables of the correlators, the self-energies and $K_1$ have one column, in the Keldysh formalism four
+columns with the components 11, 12, 21 and 22. The retarded component is 21 for the correlators and 12 for the
+self-energies. The two indices of $K_1$ belong to the two composite operators, the first of which has the frequency
+$-\omega_r$; as functions of $\omega_r$, 12 is therefore retarded and 21 advanced.
+
 ## Shell Indices
 
 The iterations are numbered in two ways: with the number $N$ of the log

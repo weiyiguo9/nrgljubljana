@@ -175,6 +175,7 @@ selection. For a debug build add `-DCMAKE_BUILD_TYPE=Debug`. Run the tests that 
 | --- | --- |
 | Containers, parsing, numerical helpers | `ctest --test-dir build --output-on-failure --no-tests=error -R '^(store\|test_clean\|test0_clean)$'` and the unit tests of the file |
 | `tools/adapt`, `tools/nrgchain` | `ctest --test-dir build --output-on-failure --no-tests=error -R '^(adapt\|nrgchain)'` |
+| `tools/nrg-mpvertex` | `ctest --test-dir build --output-on-failure --no-tests=error -R mpvertex` |
 | Spectral algorithms | `ctest --test-dir build --output-on-failure --no-tests=error -R '^(test_dmnrg_only\|test_fdm_only\|test65_algorithms_mats)$'` |
 | `nrginit++` | `ctest --test-dir build --output-on-failure --no-tests=error -L '^nrginit-cpp$'` |
 | Shared numerical code | the whole suite, and the [scientific tests](docs/docs/testing.md#scientific-validation) |

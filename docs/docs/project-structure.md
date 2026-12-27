@@ -58,7 +58,7 @@ The C++ tools share the code in `common/` and headers in `c++/`. Only `instantia
 - choice of the numerical parameters and convergence: `autotune`
 - update of old `param` files: `paramupdate`
 - matrix and numerical transforms: `diag`, `hilb`, `kk`, `unitary`
-- spectral postprocessing: `broaden`, `bw`, `resample`, `specmoments`, `nrg-selfenergy` (in `solver_workflow/`)
+- spectral postprocessing: `broaden`, `bw`, `resample`, `specmoments`, `nrg-mpvertex`, `nrg-selfenergy` (in `solver_workflow/`)
 - averages and integration helpers: `binavg`, `intavg`, `integ`, `tdavg`, `mats`
 - file and format utilities: `h5write`, `matrix`
 - analysis of the level flow: `flowviewer` (command `nrgflow`), `bcft` (Python package `nrg-bcft`)

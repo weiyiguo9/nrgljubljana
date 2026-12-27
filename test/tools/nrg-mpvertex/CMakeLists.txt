@@ -1,0 +1,11 @@
+# The program itself: request file, merging, output, rejected input. The evaluation is tested in test/unit/mpvertex.
+if(TARGET gtest_main)
+  add_executable(mpvertex_cli mpvertex_cli.cpp)
+  target_compile_definitions(mpvertex_cli PRIVATE NRG_MPVERTEX="$<TARGET_FILE:nrg-mpvertex>")
+  nrgljubljana_apply_strict_floating_point(mpvertex_cli)
+  set_property(TARGET mpvertex_cli PROPERTY BUILD_RPATH "${PROJECT_BINARY_DIR}/c++")
+  target_link_libraries(mpvertex_cli PRIVATE nrgljubljana_c gtest_main project_warnings gsl Threads::Threads)
+  add_dependencies(mpvertex_cli nrg-mpvertex)
+  add_test(NAME mpvertex_cli COMMAND mpvertex_cli WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(mpvertex_cli PROPERTIES ENVIRONMENT "${TEST_BUILD_ENV}")
+endif()

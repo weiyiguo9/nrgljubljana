@@ -1,0 +1,127 @@
+// output.hpp - HDF5 output of nrg-mpvertex, documented in docs/docs/hdf5-output.md
+
+#ifndef _nrg_mpvertex_output_hpp_
+#define _nrg_mpvertex_output_hpp_
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fmt/format.h>
+
+#include <h5.hpp>
+
+#include "evaluation.hpp"
+
+namespace NRG::Mpvertex {
+
+inline constexpr int output_schema_version = 1;
+
+using Settings = std::vector<std::pair<std::string, std::string>>;
+
+struct OutputContents {
+  Settings settings; // options of the calculation
+  std::vector<std::string> inputs;
+  std::optional<FormalismResult> matsubara, keldysh;
+};
+
+namespace detail {
+
+// Rows: frequencies. Columns: the elements of the blocks, for 2x2 in the order 11, 12, 21, 22.
+inline void dump_blocks(H5Easy::File &file, const std::string &path, const std::vector<Block> &blocks) {
+  const ::Eigen::Index columns = blocks.empty() ? 1 : blocks.front().size();
+  ::Eigen::MatrixXcd table(static_cast<::Eigen::Index>(blocks.size()), columns);
+  for (std::size_t i = 0; i < blocks.size(); i++) {
+    const auto &block = blocks[i];
+    for (::Eigen::Index row = 0; row < block.rows(); row++)
+      for (::Eigen::Index column = 0; column < block.cols(); column++)
+        table(static_cast<::Eigen::Index>(i), row * block.cols() + column) = block(row, column);
+  }
+  h5_dump_matrix(file, path, table);
+}
+
+inline void dump_formalism(H5Easy::File &file, const std::string &group, const FormalismResult &result, const double U) {
+  h5_dump_vector(file, group + "/fermionic", result.fermionic);
+  h5_dump_vector(file, group + "/bosonic", result.bosonic);
+  for (std::size_t s = 0; s < result.spins.size(); s++) {
+    const auto &spin = result.spins[s];
+    const auto path  = group + "/" + spin_name(both_spins[s]) + "/";
+    dump_blocks(file, path + "G", spin.G);
+    dump_blocks(file, path + "F_L", spin.F_L);
+    dump_blocks(file, path + "F_R", spin.F_R);
+    dump_blocks(file, path + "I", spin.I);
+    dump_blocks(file, path + "Sigma_S", spin.symmetric);
+    dump_blocks(file, path + "Sigma_L", spin.left);
+    dump_blocks(file, path + "Sigma_R", spin.right);
+    h5_dump_vector(file, path + "condition_G", spin.condition_G);
+    h5_dump_vector(file, path + "condition_Sigma_S", spin.condition_symmetric);
+  }
+  for (const auto &[key, blocks] : result.k1)
+    dump_blocks(file, fmt::format("{}/K1/{}/{}", group, channel_name(key.first), configuration_name(spin_configurations[key.second])), blocks);
+  if (result.vertex.empty()) return;
+  const auto &mesh = result.mesh;
+  const auto scaled = [unit = mesh.unit](const std::vector<int> &values) {
+    std::vector<double> frequencies;
+    for (const int value : values) frequencies.push_back(value * unit);
+    return frequencies;
+  };
+  H5Easy::dump(file, group + "/vertex/channel", channel_name(mesh.channel));
+  h5_dump_vector(file, group + "/vertex/nu", scaled(mesh.fermionic));
+  h5_dump_vector(file, group + "/vertex/omega", scaled(mesh.transfer));
+  const auto components = vertex_components(result.keldysh);
+  for (std::size_t c = 0; c < spin_configurations.size(); c++) {
+    const auto name = configuration_name(spin_configurations[c]);
+    h5_dump_scalar(file, group + "/vertex/bare/" + name, bare_vertex(spin_configurations[c], U));
+    for (std::size_t w = 0; w < result.vertex.size(); w++)
+      for (std::size_t k = 0; k < components.size(); k++) {
+        const auto path = fmt::format("{}/vertex/{}/{}{}", group, w, name, result.keldysh ? "/" + component_name(components[k]) : "");
+        h5_dump_matrix(file, path, result.vertex[w][c][k]);
+      }
+  }
+}
+
+} // namespace detail
+
+// The file appears under its name only when it is complete.
+inline void write_output(const std::filesystem::path &path, const PsfSet &set, const Spectra &spectra, const OutputContents &contents) {
+  auto partial = path;
+  partial += ".partial";
+  {
+    H5Easy::File file(partial.string(), H5Easy::File::Overwrite);
+    h5_dump_scalar(file, "/meta/schema_version", output_schema_version);
+    h5_dump_scalar(file, "/meta/T", set.header.T);
+    h5_dump_scalar(file, "/meta/U", set.header.U);
+    h5_dump_scalar(file, "/meta/Lambda", set.header.Lambda);
+    std::vector<double> z;
+    for (const auto &twist : set.twists) z.push_back(twist.z);
+    h5_dump_vector(file, "/meta/z", z);
+    H5Easy::dump(file, "/meta/interaction", set.header.interaction);
+    H5Easy::dump(file, "/meta/representation", std::string(set.header.binned ? "binned" : "poles"));
+    file.createDataSet("/meta/inputs", contents.inputs);
+    for (const auto &[key, value] : contents.settings) H5Easy::dump(file, "/meta/settings/" + key, value);
+    const auto &d = spectra.diagnostics();
+    h5_dump_scalar(file, "/diagnostics/sum_rule_residual", d.sum_rule_residual);
+    h5_dump_scalar(file, "/diagnostics/detailed_balance_residual", d.detailed_balance_residual);
+    h5_dump_scalar(file, "/diagnostics/clamped_weight", d.clamped_weight);
+    h5_dump_scalar(file, "/diagnostics/negative_static_weight", d.negative_static_weight);
+    const auto &any = contents.matsubara ? contents.matsubara : contents.keldysh;
+    if (any)
+      for (std::size_t s = 0; s < both_spins.size(); s++) {
+        const auto H = any->spins[s].hartree;
+        h5_dump_scalar(file, "/hartree/" + spin_name(both_spins[s]), H.real());
+      }
+    if (contents.matsubara) detail::dump_formalism(file, "/matsubara", *contents.matsubara, spectra.U());
+    if (contents.keldysh) {
+      h5_dump_scalar(file, "/diagnostics/fluctuation_dissipation_residual", fluctuation_dissipation_residual(*contents.keldysh, spectra.T()));
+      detail::dump_formalism(file, "/keldysh", *contents.keldysh, spectra.U());
+    }
+  }
+  std::filesystem::rename(partial, path);
+}
+
+} // namespace NRG::Mpvertex
+
+#endif

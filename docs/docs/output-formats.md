@@ -615,6 +615,8 @@ Use `h5dump -d /bins <spectrum>.h5` to inspect the ordinary bins.
 
 ### Self-energy tables
 
+`nrg-mpvertex` writes the HDF5 file [`mpvertex.h5`](hdf5-output.md#mpvertexh5) instead of a table.
+
 [`nrg-selfenergy`](solver-workflow.md#self-energy-extraction) reads
 `customfdm` and the four ordered FDM doublet blocks in the directory of each twist $z$. Supply one unaveraged run per directory.
 The input can be `.bin` files with real weights (`reim=false`) or real `.h5` files. All weights
