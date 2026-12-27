@@ -112,9 +112,11 @@ inline void check_sum(const PsfEntry &entry, const std::string &name) {
     close(file.U, first.U, "U");
     close(file.Lambda, first.Lambda, "Lambda");
     if (file.binned) {
+      // The grids may end at different energies: by default the last point follows from the largest transition energy, which depends on z.
       equal(file.n_dec, first.n_dec, "The number of grid points per decade");
-      equal(file.M, first.M, "The number of grid points M");
-      for (std::size_t i = 0; i < file.grid_points.size(); i++) close(file.grid_points[i], first.grid_points[i], "A grid point");
+      const int common = std::min(file.M, first.M);
+      for (int b = -common; b <= common; b++)
+        close(file.grid_points.at(static_cast<std::size_t>(b + file.M)), first.grid_points.at(static_cast<std::size_t>(b + first.M)), "A grid point");
     }
     for (const auto &op : file.operators) {
       const auto [it, inserted] = operators.try_emplace(op.name, op, name);

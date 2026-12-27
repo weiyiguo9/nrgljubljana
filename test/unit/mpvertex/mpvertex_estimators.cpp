@@ -531,6 +531,15 @@ TEST(Merging, RejectsInconsistentFiles) {
   auto g2 = SmallSiam::binned(good, LogGrid(8, 1.1e-3, 4.0));
   g2.z    = 1.0;
   expect_error({g1, g2}, "grid point");
+  auto g3 = SmallSiam::binned(good, LogGrid(4, 1e-3, 4.0));
+  g3.z    = 1.0;
+  expect_error({g1, g3}, "per decade");
+  // The grids of two twists may end at different energies.
+  auto g4 = SmallSiam::binned(good, LogGrid(8, 1e-3, 40.0));
+  g4.z    = 1.0;
+  ASSERT_GT(g4.M, g1.M);
+  EXPECT_NO_THROW(static_cast<void>(spectra_of({g1, g4})));
+  EXPECT_NO_THROW(static_cast<void>(spectra_of({g4, g1})));
   auto shifted = good;
   shifted.interaction = "H_int = U (n_up-1/2) (n_down-1/2)";
   expect_error({shifted}, "operators q");

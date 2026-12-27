@@ -149,12 +149,14 @@ struct Broadening {
 
 // Trigamma function for Re z > 0.
 [[nodiscard]] inline Complex trigamma(Complex z) {
+  // 1/w without the treatment of infinite values in the division of complex numbers, which takes most of the time of the broadening.
+  const auto reciprocal = [](const Complex w) { return std::conj(w) / std::norm(w); };
   Complex sum = 0.0;
   while (std::norm(z) < 144.0) {
-    sum += 1.0 / (z * z);
+    sum += reciprocal(z * z);
     z += 1.0;
   }
-  const Complex inverse = 1.0 / z, y = inverse * inverse;
+  const Complex inverse = reciprocal(z), y = inverse * inverse;
   // Bernoulli numbers B_2, B_4, ...
   const Complex series = y * (1.0 / 6 + y * (-1.0 / 30 + y * (1.0 / 42 + y * (-1.0 / 30 + y * (5.0 / 66 + y * (-691.0 / 2730 + y * (7.0 / 6)))))));
   return sum + inverse * (1.0 + 0.5 * inverse + series);
@@ -163,8 +165,9 @@ struct Broadening {
 // Integral of delta_F(e, 0)/(u - e + i0) over e, with delta_F the derivative of the Fermi function of width gamma.
 // The imaginary part is -pi delta_F(u).
 [[nodiscard]] inline Complex fermi_resolvent(const double u, const double gamma) {
-  const Complex scale(0.0, 2.0 * std::numbers::pi * gamma);
-  return trigamma(0.5 + u / scale) / scale;
+  const double width = 2.0 * std::numbers::pi * gamma;
+  const Complex value = trigamma({0.5, -u / width}); // argument 1/2 + u/(i width)
+  return Complex(value.imag(), -value.real()) / width; // value/(i width)
 }
 
 // Retarded response 1/(omega - e + i0) of a peak at 'energy' after broadening.

@@ -63,6 +63,10 @@ Each file belongs to one $z$. There can be several files for the same $z$ with d
 order. The calculations with different $z$ have equal weights; the program prints a warning if the $z$ are not equally
 spaced. The files can contain binned or exact energies, but not a mixture.
 
+The time of the Keldysh evaluation is proportional to the number of peaks times the number of frequencies. With binned energies it
+takes about a second. Files with exact energies (`mpnrg_poles=true`) have thousands of peaks per PSF already for short chains and take
+a minute or more; `--formalism matsubara` avoids this.
+
 The request file has one PSF per line: the operators in the order of the trace, separated by white space. `#`
 starts a comment. A single operator requests its expectation value.
 
@@ -70,8 +74,10 @@ starts a comment. A single operator requests its expectation value.
 
 The program stops if
 
-- $T$, $U$, `Lambda`, the grid, the symmetry type, the definition of the interaction or the quantum numbers of an operator
+- $T$, $U$, `Lambda`, the symmetry type, the definition of the interaction or the quantum numbers of an operator
   differ between the files;
+- the grids of two files have different numbers of points per decade or different points where they overlap. The grids may
+  end at different energies, as they do with the default `mpnrg_emax`;
 - the interaction is not $H_{\rm int}=Un_\uparrow n_\downarrow$. The form $U(n_\uparrow-1/2)(n_\downarrow-1/2)$ defines different
   operators $q$;
 - a PSF is missing for some $z$, or present twice;

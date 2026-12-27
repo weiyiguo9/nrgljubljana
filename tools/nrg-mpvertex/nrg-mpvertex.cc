@@ -290,8 +290,8 @@ void run(Arguments a) {
     report_condition(*contents.keldysh, "Keldysh");
   }
   write_output(a.output, set, spectra, contents);
-  std::cout << fmt::format("nrg-mpvertex: {} values of z, sum rules fulfilled to {:.3g}, output in {}\n", set.twists.size(), d.sum_rule_residual,
-                           a.output);
+  std::cout << fmt::format("nrg-mpvertex: {} value{} of z, sum rules fulfilled to {:.3g}, output in {}\n", set.twists.size(),
+                           set.twists.size() == 1 ? "" : "s", d.sum_rule_residual, a.output);
 }
 
 } // namespace
