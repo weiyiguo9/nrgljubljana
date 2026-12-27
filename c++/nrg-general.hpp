@@ -157,7 +157,7 @@ private:
     calc_densitymatrix(rho, store_all, *Sym, mt, P, fn_rhoGS);
   }
 
-  void prepare_rhoFDM() {
+  void prepare_rhoFDM(const DiagInfo<S> &diag_seed) {
     Step step{P, RUNTYPE::NRG};
     step.set_last();
     calc_ZnD(store, stats, *Sym, P);
@@ -168,7 +168,7 @@ private:
     rhoFDM.save(step.lastndx(), P, fn_rhoFDM);
     calc_fulldensitymatrix(step, rhoFDM, store, store_all, stats, *Sym, mt, P);
     if (P.tdnrg_initial_run()) export_tdnrg_initial_state();
-    if (P.mpnrg_snapshot_run()) export_mpnrg_snapshot();
+    if (P.mpnrg_snapshot_run()) export_mpnrg_snapshot(diag_seed);
   }
 
   // The discarded-state weights of the full density matrix for every shell but the last (the last is rhoFDM itself).
@@ -177,11 +177,12 @@ private:
       init_rho_FDM(N, store, stats, Sym->multfnc(), P.T, P.checkrho).save(N, P, fn_rhoDD);
   }
 
-  // For later mpnrg=psf runs. The unitaries and rhoFDM stay in the checkpoint directory. The manifest is written last: it
-  // marks a complete snapshot.
-  void export_mpnrg_snapshot() {
-    save_discarded_weights();
-    mpnrg::make_manifest(P, stats).save(P.workdir->get());
+  // For later mpnrg=psf runs. The unitaries and rhoFDM stay in the checkpoint directory. The files are read again and verified. The
+  // manifest is written last: it marks a complete snapshot.
+  void export_mpnrg_snapshot(const DiagInfo<S> &diag_seed) {
+    const auto dir = P.workdir->get();
+    mpnrg::Snapshot<S>::complete_manifest(dir, mpnrg::make_manifest(P, stats), diag_seed, P, *Sym).save(dir);
+    fmt::print("mpnrg: snapshot verified\n");
   }
   void prepare_mpnrg_snapshot() const {
     if (!P.workdir->persistent())
@@ -287,7 +288,7 @@ private:
     if (P.dm) {
       if (P.need_rho()) prepare_rho(diag);
       if (P.tdnrg_local_run() && P.tdnrg_state == "ground") prepare_ground_state(diag);
-      if (P.need_rhoFDM()) prepare_rhoFDM();
+      if (P.need_rhoFDM()) prepare_rhoFDM(diag_seed);
       if (need_dm_phase())
         run_dm_phase(operators_seed, coef_seed, diag_seed);
       else

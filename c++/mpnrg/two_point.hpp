@@ -27,25 +27,6 @@
 
 namespace NRG::mpnrg {
 
-// Weights in the full density matrix of the states of a subspace, summed over the later sites; 0 for the kept states.
-template<scalar S> class DiscardedWeights {
- private:
-   const std::vector<double> *weights = nullptr;
-   const Matrix_traits<S> *rho        = nullptr; // last shell: diagonal, all states are discarded
-
- public:
-   DiscardedWeights(const ShellData<S> &shell, const Invar &I) {
-     if (shell.last)
-       rho = &shell.rho.at(I);
-     else
-       weights = &shell.discarded.at(I);
-   }
-   [[nodiscard]] double operator[](const std::size_t s) const { return rho ? std::real((*rho)(s, s)) : (*weights)[s]; }
-};
-
-// Discarded states with smaller weights are omitted. Most shells have only such states: exp(-E/T) is negligible at energies far above T.
-inline constexpr double negligible_weight = 1e-30;
-
 // Contribution of one shell to the expectation value Tr[rho O]. O is given between all states of the shell.
 template<scalar S> [[nodiscard]] S shell_expectation(const ShellData<S> &shell, const TransferOperator<S> &op) {
   S sum{};

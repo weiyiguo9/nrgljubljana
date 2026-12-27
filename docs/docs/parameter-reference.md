@@ -550,6 +550,7 @@ Two runs with the same `data`; see [the procedure and the conventions](mpnrg.md)
 | `mpnrg_emin` | real | 0 | Lowest positive point of the grid. 0: `T/20`. |
 | `mpnrg_emax` | real | 0 | The grid ends at the first point that is not below this energy. Weight at higher energies is assigned to the last point, with a warning. 0: the highest transition energy in the snapshot, so that this does not occur. |
 | `mpnrg_poles` | boolean | false | Write the peaks with their exact energies. Excludes `mpnrg_bins`, `mpnrg_emin` and `mpnrg_emax`. |
+| `mpnrg_verify` | boolean | false | `mpnrg=psf` only: repeat the [complete verification](mpnrg.md#consistency-checks) of the snapshot before the calculation. |
 
 Both modes need `symtype=QSZ` and `T`, and exclude `tdnrg`, `floquet`, `substeps`, `project`, `lastalloverride=true` and `diagratio` below 1. The
 `mpnrg=snapshot` run needs `nrg --checkpoint-dir DIR` with `resume=true`. It ignores `removefiles`, and performs the second sweep only

@@ -84,7 +84,6 @@ def main():
         return log
 
     expected_files = {".nrg.lock", "mpnrg_manifest"} | {f"{name}{n}" for name in ("unitary", "rhofdm") for n in range(NMAX)}
-    expected_files |= {f"rhodd{n}" for n in range(NMAX - 1)}  # the weights of the last shell are in rhofdm
 
     cases = dict(real=PARAM, complex=dict(PARAM, model="phase.m", variant="", options="COMPLEX"))
     for name, param in cases.items():
@@ -122,6 +121,8 @@ def main():
         weights = [complex(w.replace("i", "j")) for w in re.findall(r"^  \S.*: weight (\S+), ", log, flags=re.M)]
         assert len(weights) == 6 and abs(weights[0] + weights[1] - 1) < 1e-10 and abs(weights[1] - weights[5]) < 1e-10, weights
         assert "WARNING: weight" not in log
+        log = solve(root / "psf_verify", dict(param, **STAGE2, mpnrg_verify="true"), data)
+        assert "mpnrg: snapshot verified" in log
         log = solve(root / "psf_grid", dict(param, **STAGE2, mpnrg_emax=0.3, mpnrg_bins=4, mpnrg_emin=0.01, mpnrg_output="low.h5"), data)
         assert "WARNING: weight" in log and "beyond mpnrg_emax=0.3" in log and (root / "psf_grid" / "low.h5").exists()
         solve(root / "psf_poles", dict(param, **STAGE2, mpnrg_poles="true"), data)
@@ -172,8 +173,26 @@ def main():
     warm = dict(param, T=0.06)
     solve(root / "warm", dict(warm, **STAGE1), data, "ckpt")
     damaged("mixed", "belongs to a different calculation", lambda d: shutil.copy(root / "warm" / "ckpt" / "rhofdm2", d))
-    damaged("exchanged", "is incompatible with the current calculation", lambda d: shutil.copy(d / "rhodd2", d / "rhodd3"))
-    damaged("no_rhodd", "Can't open file", lambda d: (d / "rhodd1").unlink())
+    damaged("mixed_unitary", "belongs to a different calculation", lambda d: shutil.copy(root / "warm" / "ckpt" / "unitary2", d))
+    damaged("exchanged", "is incompatible with the current calculation", lambda d: shutil.copy(d / "rhofdm2", d / "rhofdm3"))
+    damaged("exchanged_unitary", "contains iteration 2, expected 3", lambda d: shutil.copy(d / "unitary2", d / "unitary3"))
+    damaged("no_rhofdm", "Can't open file", lambda d: (d / "rhofdm1").unlink())
+    damaged("no_unitary", "Can't open file", lambda d: (d / "unitary5").unlink())
+
+    # Files with a valid header whose numbers differ slightly from those of the snapshot, like those of a repeated calculation
+    def change_number(name):
+        def change(d):
+            content = bytearray((d / name).read_bytes())
+            content[len(content) // 2] ^= 1
+            (d / name).write_bytes(content)
+        return change
+    damaged("other_unitary", "Inconsistent snapshot, shell 4: ", change_number("unitary4"))
+    damaged("other_rhofdm", "Inconsistent snapshot, shell 4: ", change_number("rhofdm4"))
+
+    def old_version(d):
+        path = d / "mpnrg_manifest"
+        path.write_text(path.read_text().replace("version 2", "version 1"))
+    damaged("version", "Unsupported snapshot version 1", old_version)
 
     def change_weight(d):
         path = d / "mpnrg_manifest"

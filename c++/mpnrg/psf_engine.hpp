@@ -379,7 +379,10 @@ void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_se
              anderson.U, anderson.interaction_residual, anderson.car_residual);
 
   const Snapshot<S> snapshot(P.mpnrg_snapshot, diag_seed, P, Sym);
-  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot.first(), snapshot.last());
+  if (P.mpnrg_verify) {
+    snapshot.verify();
+    fmt::print("mpnrg: snapshot verified\n");
+  }
 
   std::optional<LogGrid> grid;
   const double eps_min = P.mpnrg_emin > 0.0 ? P.mpnrg_emin.value() : P.T / 20.0;
@@ -393,6 +396,7 @@ void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_se
     fmt::print("mpnrg: grid with {} bins per decade from {} to {}, {} points\n", grid->n_dec(), grid->eps_min(), grid->energy(grid->M()), grid->num_bins());
   }
   auto entries = calculate_psfs(snapshot, diag_seed, anderson, requests, Sym, grid, zero_tol);
+  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot.first(), snapshot.last());
   write_psfs(snapshot, anderson, requests, P, std::move(entries), grid, eps_max, zero_tol);
 }
 

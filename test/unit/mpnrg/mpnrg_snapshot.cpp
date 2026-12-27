@@ -60,9 +60,10 @@ SnapshotManifest example() {
   m.GS_energy = -0.1;
   m.fdm_origin = 1e-300;
   m.log_ZZG = 1.0 / 3.0;
+  m.max_transition = 1.0 / 9.0;
   m.parameters = {{"T", "0.10000000000000001"}, {"keepall", ""}, {"Lambda", "2"}};
-  m.shells[0] = {0.7, 1.0 / 7.0, 0.0, 0.0, std::numeric_limits<double>::infinity()};
-  m.shells[1] = {0.5, 0.0, 1.0, 0.25, 0.1};
+  m.shells[0] = {0.7, 1.0 / 7.0, 0.0, 0.0, std::numeric_limits<double>::infinity(), std::numeric_limits<std::uint64_t>::max()};
+  m.shells[1] = {0.5, 0.0, 1.0, 0.25, 0.1, 17};
   return m;
 }
 
@@ -119,7 +120,7 @@ template<typename S> struct Chain {
     // Weights 0.4 and 0.6 of the two shells.
     for (auto &shell : shells) {
       auto &r = shell.record;
-      r = {1.0, 0.0, shell.last ? 0.6 : 0.4, 1.0, std::numeric_limits<double>::infinity()};
+      r = {1.0, 0.0, shell.last ? 0.6 : 0.4, 1.0, std::numeric_limits<double>::infinity(), 0};
       double Z = 0;
       for (const auto &eig : shell.diag.eigs())
         for (const auto i : eig.Drange()) r.fdm_min = std::min(r.fdm_min, eig.values.abs_zero(i));
@@ -252,6 +253,7 @@ TEST(MpnrgParams, PsfSettings) { // NOLINT
   stray("mpnrg_emin", &Params::mpnrg_emin, "0.1");
   stray("mpnrg_emax", &Params::mpnrg_emax, "1");
   stray("mpnrg_poles", &Params::mpnrg_poles, "true");
+  stray("mpnrg_verify", &Params::mpnrg_verify, "true");
 }
 
 TEST(MpnrgManifest, RoundTrip) { // NOLINT
@@ -266,6 +268,7 @@ TEST(MpnrgManifest, RoundTrip) { // NOLINT
   EXPECT_EQ(r.GS_energy, m.GS_energy);
   EXPECT_EQ(r.fdm_origin, m.fdm_origin);
   EXPECT_EQ(r.log_ZZG, m.log_ZZG);
+  EXPECT_EQ(r.max_transition, m.max_transition);
   EXPECT_EQ(r.parameters, m.parameters);
   ASSERT_EQ(r.shells.size(), 2u);
   for (const auto &[N, s] : m.shells) {
@@ -274,6 +277,7 @@ TEST(MpnrgManifest, RoundTrip) { // NOLINT
     EXPECT_EQ(r.shells.at(N).wn, s.wn);
     EXPECT_EQ(r.shells.at(N).wnfactor, s.wnfactor);
     EXPECT_EQ(r.shells.at(N).fdm_min, s.fdm_min);
+    EXPECT_EQ(r.shells.at(N).fingerprint, s.fingerprint);
   }
   EXPECT_EQ(r.shells.at(0).weight(1.0, T), 0.0); // no discarded states: fdm_min is infinite
   EXPECT_FALSE(std::filesystem::exists(dir.name + "/" + fn_manifest + ".tmp"));
@@ -297,10 +301,12 @@ TEST(MpnrgManifest, RejectsDamagedFiles) { // NOLINT
     return message([&] { SnapshotManifest::load(dir.name); });
   };
   EXPECT_NE(edited("end\n", "").find("Truncated"), std::string::npos);
-  EXPECT_NE(edited("version 1", "version 2").find("Unsupported snapshot version 2"), std::string::npos);
-  EXPECT_NE(edited("version 1\n", "").find("missing version"), std::string::npos);
+  EXPECT_NE(edited("version 2", "version 1").find("Unsupported snapshot version 1"), std::string::npos);
+  EXPECT_NE(edited("version 2\n", "").find("missing version"), std::string::npos);
   EXPECT_NE(edited("data_fingerprint 3", "data_fingerprint x").find("Malformed"), std::string::npos);
   EXPECT_NE(edited("shell 1", "shell 0").find("Malformed"), std::string::npos);
+  EXPECT_NE(edited(" 17\n", "\n").find("Malformed"), std::string::npos); // no fingerprint
+  EXPECT_NE(edited(" 17\n", " 17 1\n").find("Malformed"), std::string::npos);
   EXPECT_NE(edited("inf", "nan").find("Malformed"), std::string::npos);
   EXPECT_EQ(edited("end\n", "end\n"), "");
 }
@@ -388,5 +394,43 @@ TYPED_TEST(MpnrgShells, Inconsistent) { // NOLINT
         rho(0, 1) += 0.01;
         rho(1, 0) += 0.01;
       }
+  });
+}
+
+// Every change that reading other files could cause, also those that satisfy all checks of a single shell
+TYPED_TEST(MpnrgShells, Fingerprint) { // NOLINT
+  using Data = Chain<TypeParam>;
+  const Data chain;
+  const auto original = shell_fingerprint(chain.shells[0]);
+  EXPECT_EQ(shell_fingerprint(Data().shells[0]), original);
+  EXPECT_NE(shell_fingerprint(chain.shells[1]), original);
+  const auto expect_change = [&](const std::string &what, const std::function<void(ShellData<TypeParam> &)> &change) {
+    auto shell = chain.shells[0];
+    change(shell);
+    EXPECT_NE(shell_fingerprint(shell), original) << what;
+  };
+  Invar I; // a subspace with several kept states
+  for (const auto &[label, eig] : chain.shells[0].diag)
+    if (eig.getnrkept() > 1) I = label;
+  ASSERT_TRUE(chain.shells[0].diag.contains(I));
+  expect_change("sign of an eigenvector", [&](auto &shell) {
+    auto &eig = shell.diag.at(I);
+    for (const auto i : range0(eig.U.size())) {
+      auto U = eig.U.get(i);
+      if (size2(U)) U.row(0) *= -1.0;
+      eig.U.set(i, U);
+    }
+  });
+  expect_change("rounding error of an energy", [&](auto &shell) {
+    auto &eig = shell.diag.at(I);
+    auto E = eig.values.all_rel();
+    E[1] = std::nextafter(E[1], 1.0);
+    eig.values.set(E);
+  });
+  expect_change("number of kept states", [&](auto &shell) { shell.diag.at(I).truncate_prepare(1); });
+  expect_change("rounding error of the density matrix", [&](auto &shell) { shell.rho.at(I)(0, 0) *= 1 + 1e-15; });
+  expect_change("exchanged elements of the density matrix", [&](auto &shell) {
+    for (auto &rho : shell.rho | ranges::views::values)
+      if (size1(rho) > 1) std::swap(rho(0, 1), rho(0, 0));
   });
 }

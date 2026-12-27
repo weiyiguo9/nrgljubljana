@@ -100,7 +100,7 @@ enum class RUNTYPE { NRG, DMNRG }; // First or second sweep? Used in class Step.
 inline const auto fn_rho {"rho"s};
 inline const auto fn_rhoGS {"rhogs"s}; // unperturbed ground-state density matrix for a local TDNRG preparation
 inline const auto fn_rhoFDM {"rhofdm"s};
-inline const auto fn_rhoDD {"rhodd"s}; // discarded-state weights of the full density matrix, written by tdnrg=initial and mpnrg=snapshot
+inline const auto fn_rhoDD {"rhodd"s}; // discarded-state weights of the full density matrix, written by tdnrg=initial
 #ifdef NDEBUG
 inline const auto default_checkrho {"false"s};
 #else
@@ -407,6 +407,7 @@ class Params {
   // checkpoint directory; the mpnrg=psf run performs no NRG sweep and reads them from mpnrg_snapshot.
   param<std::string> mpnrg{"mpnrg", "Role in a multipoint NRG calculation: off, snapshot or psf", "", all}; // N
   param<std::string> mpnrg_snapshot{"mpnrg_snapshot", "Checkpoint directory of the mpnrg=snapshot run", "", all}; // N
+  param<bool> mpnrg_verify{"mpnrg_verify", "Repeat the complete verification of the snapshot", "false", all}; // N
   // Partial spectral functions: one per line, names of the operators in the order of the trace (mpnrg/request.hpp).
   param<std::string> mpnrg_request{"mpnrg_request", "File with the list of partial spectral functions", "", all}; // N
   param<std::string> mpnrg_output{"mpnrg_output", "HDF5 file for the partial spectral functions", "psf.h5", all}; // N
@@ -905,7 +906,7 @@ class Params {
     if (!mpnrg_psf_run() && !mpnrg_snapshot.value().empty())
       throw std::invalid_argument("mpnrg_snapshot requires mpnrg=psf.");
     if (!mpnrg_psf_run())
-      for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_poles})
+      for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_poles, &mpnrg_verify})
         if (setting->is_supplied()) throw std::invalid_argument(fmt::format("{} requires mpnrg=psf.", setting->getkeyword()));
     if (!mpnrg_run()) return;
     const auto reject = [this](const bool unsupported, const std::string_view setting) {

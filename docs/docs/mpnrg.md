@@ -172,30 +172,30 @@ Shells are numbered as in the names of the files, from `Ninit` to `Nmax-1`. `Nma
 | --- | --- | --- |
 | `unitaryN` | all | Energies and eigenvectors of **all** states of the shell, kept and discarded, the number of kept states of each subspace and a marker of the last shell |
 | `rhofdmN` | all | Not the last shell: [reduced density matrix](#density-matrices-and-weights) of the later shells, on the kept states of shell $N$. Last shell: weights of all states |
-| `rhoddN` | all but the last | Weights of the discarded states, stored as a diagonal matrix on all states, with zeros for the kept ones |
-| `mpnrg_manifest` | | Text file, written last: version of the format, type of the matrix elements, fingerprints, the parameters listed above, and one line `shell` for each shell |
+| `mpnrg_manifest` | | Text file, written last: version of the format, type of the matrix elements, fingerprints, the parameters listed above, the highest transition energy, and one line `shell` for each shell |
 
 A line `shell` contains $N$, the unit of the eigenvalues, the ground energy relative to the last shell, and $w_N$,
-$f_N$ and $E^{\min}_N$ defined below. The file also contains the total ground-state energy and the logarithm of the
+$f_N$ and $E^{\min}_N$ defined below, and a hash of the numbers in the two other files. The weights of the discarded states are not stored: they
+follow from these numbers and the energies. The file also contains the total ground-state energy and the logarithm of the
 partition function. The other files are Boost archives with the restrictions described in
 [Workdir files](output-formats.md#workdir-files): use the same build of `nrg` for both stages.
 
 ## Reading a Shell
 
 `Snapshot<S>::shell(N)` reads one shell and returns `ShellData<S>`. Nothing but the energies and the numbers of kept states
-of the other shells stays in memory.
+of the other shells stays in memory. Because they determine the subspaces of the next shell, the shells must be read in their order the first
+time; afterwards in any order.
 
 | Member | Contents |
 | --- | --- |
 | `diag` | `DiagInfo<S>` with all states and the eigenvector blocks |
 | `substruct` | `SubspaceStructure`, built from the kept states of the previous shell as in `iterate()` |
 | `rho` | the matrices of `rhofdmN` |
-| `discarded` | the diagonal of `rhoddN` for each subspace; empty for the last shell |
+| `discarded` | the [weights](#density-matrices-and-weights) $p_s$ for each subspace, with zeros for the kept states; empty for the last shell |
 | `record` | the numbers from the line `shell` |
 
 `diag` and `substruct` can be passed to the `recalc_*` functions of `Symmetry<S>` with an operator in the basis
-`previous_basis(N)`. The result is defined on all states of shell $N$. `MatrixElements::trim(kept_basis(N))` reduces it to the
-input for shell $N+1$.
+`previous_basis(N)`. The result is defined on all states of shell $N$. The part between the kept states is the input for shell $N+1$.
 
 ## Conventions
 
@@ -259,7 +259,7 @@ w_N = \sum_{s\in D_N} g_s\thinspace p_s .
 $$
 
 $f_N$ is `wnfactor` and $w_N$ is `wn`; $\sum_N w_N=1$. The factor $d^{N_L-N}$ is contained in $w_N$, and therefore
-also in `wnfactor` and in `rhoddN`. **Do not multiply it in again.** `ShellRecord::weight` evaluates $p_s$. The numbers in `rhoddN` and `discarded` are $p_s$.
+also in `wnfactor`. **Do not multiply it in again.** `ShellRecord::weight` evaluates $p_s$, and `discarded` contains these numbers.
 
 For $N\lt N_L$ the matrix in `rhofdmN` is the part of the full density matrix from the discarded states of **later** shells, traced over the
 later sites. It acts on the kept states of shell $N$, is in general not diagonal, and does not contain the weights $p_s$ of shell
@@ -271,7 +271,7 @@ $$
 $$
 
 The last shell has no later sites. There `rhofdmN` is itself the diagonal matrix of the weights $p_s$ of **all** states, with
-trace $w_{N_L}$, and no file `rhoddN` exists. Do not add discarded weights to it.
+trace $w_{N_L}$. Do not add discarded weights to it.
 
 A reduction by one shell contains the ratio of the multiplicities of the subspace $I$ and its ancestor $A$, which is 1 in `QSZ`:
 
@@ -281,17 +281,23 @@ $$
 
 ## Consistency Checks
 
-`Snapshot<S>` reads all shells once when it is constructed and verifies
+Whenever a shell is read for the first time, `Snapshot<S>` verifies
 
+- that both files belong to the calculation of the manifest and to this shell
 - the subspaces, the number of states and the dimensions of all eigenvector blocks against the kept states of the previous
   shell
 - the ranges of kept and discarded states, also for the last shell
 - the dimensions of the density matrices
-- each weight in `rhoddN`, and in `rhofdmN` of the last shell, against the energy of the state
-- the traces of the density matrices against the weights of the shells
-- the reduction of the density matrix from each shell to the previous one
+- the traces of the density matrices and of the weights $p_s$ against the weights of the shells, and in `rhofdmN` of the last shell each weight against
+  the energy of the state
+- the hash of the energies, eigenvectors and density matrices against the manifest. It also detects files from a repeated run with the same input, in
+  which the phases of the eigenvectors can differ.
 
-A failure ends the run with the message `Inconsistent snapshot`. The time needed is comparable to that of the backward sweep.
+At the end of the `mpnrg=snapshot` run, all shells are read back and verified before the manifest is written. In addition to the first five points, this includes the reduction of the
+density matrix from each shell to the previous one, which takes about as long as the backward sweep. A `mpnrg=psf` run reads each shell once. With
+`mpnrg_verify=true` it first repeats the complete verification.
+
+A failure ends the run with the message `Inconsistent snapshot`, and no `psf.h5` is written.
 
 ## Limits
 

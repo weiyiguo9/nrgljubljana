@@ -1,15 +1,17 @@
 // snapshot.hpp - Snapshot of an NRG run for multipoint NRG (docs/docs/mpnrg.md)
 //
 // The mpnrg=snapshot run is an ordinary NRG run with the FDM backward sweep. It leaves in its checkpoint directory the
-// unitaries (unitaryN), the reduced density matrices of the kept states (rhofdmN), the weights of the discarded states
-// (rhoddN) and the manifest written here, which identifies the calculation and contains the numbers of each shell. The
-// mpnrg=psf run performs no NRG sweep. It reads these files through the read-only class Snapshot. The conventions that a
-// user of ShellData must know are documented in docs/docs/mpnrg.md.
+// unitaries (unitaryN), the reduced density matrices of the kept states (rhofdmN) and the manifest written here, which identifies the
+// calculation and contains the numbers of each shell. The weights of the discarded states follow from these numbers and the energies.
+// At the end this run reads all files and checks them against each other, and records a hash of each shell in the manifest. The
+// mpnrg=psf run performs no NRG sweep. It reads these files through the read-only class Snapshot, which compares the hashes. The
+// conventions that a user of ShellData must know are documented in docs/docs/mpnrg.md.
 
 #ifndef _mpnrg_snapshot_hpp_
 #define _mpnrg_snapshot_hpp_
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +40,7 @@
 #include "../stats.hpp"
 #include "../dmnrg.hpp"
 #include "../numerics.hpp"
+#include "../blas_gemm.hpp"
 #include "../core.hpp" // SubspaceStructure(diagprev, Sym)
 
 namespace NRG::mpnrg {
@@ -45,7 +48,7 @@ namespace NRG::mpnrg {
 using namespace std::string_literals;
 
 inline const auto fn_manifest {"mpnrg_manifest"s};
-inline constexpr int snapshot_schema_version = 1;
+inline constexpr int snapshot_schema_version = 2;
 
 // Numbers of one shell, from Stats and Step of the snapshot run.
 struct ShellRecord {
@@ -54,6 +57,7 @@ struct ShellRecord {
   double wn = 0;           // Stats::wn: total weight of the discarded states, including the environment
   double wnfactor = 0;     // Stats::wnfactor: weight of one state at fdm_min, including the environment
   double fdm_min = 0;      // Stats::fdm_min: lowest abs_zero() of the discarded states; inf without discarded states
+  std::uint64_t fingerprint = 0; // of the matrices and energies, see shell_fingerprint()
   [[nodiscard]] double weight(const double abs_zero, const double T) const {
     return wnfactor != 0.0 ? std::exp(-(abs_zero - fdm_min) / T) * wnfactor : 0.0;
   }
@@ -80,6 +84,7 @@ struct SnapshotManifest {
   double GS_energy = 0;                // total ground-state energy
   double fdm_origin = 0;               // Stats::fdm_origin and Stats::log_ZZG: Z = exp(log_ZZG - fdm_origin/T) relative to GS_energy
   double log_ZZG = 0;
+  double max_transition = 0;           // largest absolute value of the energies in all partial spectral functions
   std::map<std::string, std::string> parameters;
   std::map<size_t, ShellRecord> shells;
 
@@ -100,11 +105,12 @@ struct SnapshotManifest {
       << "checkpoint_data_fingerprint " << checkpoint_data_fingerprint << '\n'
       << "data_fingerprint " << data_fingerprint << '\n'
       << "chain_fingerprint " << chain_fingerprint << '\n'
-      << fmt::format("GS_energy {:.17e}\nfdm_origin {:.17e}\nlog_ZZG {:.17e}\n", GS_energy, fdm_origin, log_ZZG);
+      << fmt::format("GS_energy {:.17e}\nfdm_origin {:.17e}\nlog_ZZG {:.17e}\nmax_transition {:.17e}\n", GS_energy, fdm_origin, log_ZZG,
+                     max_transition);
     for (const auto &[key, value] : parameters) F << "param " << key << ' ' << value << '\n';
-    F << "# shell N scale shell_offset wn wnfactor fdm_min\n";
+    F << "# shell N scale shell_offset wn wnfactor fdm_min fingerprint\n";
     for (const auto &[N, s] : shells)
-      F << fmt::format("shell {} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e}\n", N, s.scale, s.shell_offset, s.wn, s.wnfactor, s.fdm_min);
+      F << fmt::format("shell {} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e} {}\n", N, s.scale, s.shell_offset, s.wn, s.wnfactor, s.fdm_min, s.fingerprint);
     F << "end\n";
     safe_close(F, tmp_fn);
     std::filesystem::rename(tmp_fn, fn);
@@ -131,6 +137,7 @@ struct SnapshotManifest {
         if (!(in >> N)) throw malformed(line);
         for (auto *x : {&s.scale, &s.shell_offset, &s.wn, &s.wnfactor, &s.fdm_min})
           if (std::string token; !(in >> token) || !parse_double(token, *x)) throw malformed(line);
+        if (!(in >> s.fingerprint) || !(in >> std::ws).eof()) throw malformed(line);
         if (!m.shells.emplace(N, s).second) throw malformed(line);
       } else {
         const bool parameter = key == "param";
@@ -168,6 +175,7 @@ struct SnapshotManifest {
     field("GS_energy", m.GS_energy);
     field("fdm_origin", m.fdm_origin);
     field("log_ZZG", m.log_ZZG);
+    field("max_transition", m.max_transition);
     return m;
   }
 
@@ -205,7 +213,7 @@ template<scalar S> SnapshotManifest describe_inputs(const Params &P) {
   return m;
 }
 
-// Called in the snapshot run after calc_ZnD().
+// Called in the snapshot run after calc_ZnD(). Snapshot::verify() adds max_transition and the fingerprints.
 template<scalar S> SnapshotManifest make_manifest(const Params &P, const Stats<S> &stats) {
   auto m = describe_inputs<S>(P);
   m.param_fingerprint = P.checkpoint_param_fingerprint;
@@ -215,7 +223,7 @@ template<scalar S> SnapshotManifest make_manifest(const Params &P, const Stats<S
   m.log_ZZG = stats.log_ZZG;
   for (Step step(P); !step.end(); step.next()) {
     const auto N = step.ndx();
-    m.shells[N] = {step.scale(), stats.shell_offsets[N], stats.wn[N], stats.wnfactor[N], stats.fdm_min[N]};
+    m.shells[N] = {step.scale(), stats.shell_offsets[N], stats.wn[N], stats.wnfactor[N], stats.fdm_min[N], 0};
   }
   return m;
 }
@@ -233,6 +241,59 @@ template<scalar S> struct ShellData {
   DensMatDiagonal discarded;   // not last: weights of the discarded states, indexed by state (0 for the kept ones);
                                // last: empty, the weights are in rho
 };
+
+// Weights in the full density matrix of the states of a subspace, summed over the later sites; 0 for the kept states.
+template<scalar S> class DiscardedWeights {
+ private:
+   const std::vector<double> *weights = nullptr;
+   const Matrix_traits<S> *rho        = nullptr; // last shell: diagonal, all states are discarded
+
+ public:
+   DiscardedWeights(const ShellData<S> &shell, const Invar &I) {
+     if (shell.last)
+       rho = &shell.rho.at(I);
+     else
+       weights = &shell.discarded.at(I);
+   }
+   [[nodiscard]] double operator[](const std::size_t s) const { return rho ? std::real((*rho)(s, s)) : (*weights)[s]; }
+};
+
+// Discarded states with smaller weights are omitted. Most shells have only such states: exp(-E/T) is negligible at energies far above T.
+inline constexpr double negligible_weight = 1e-30;
+
+// Hash of everything that is read from the files of a shell. It distinguishes files of repeated calculations with the same input, in
+// which the phases of the eigenvectors can differ.
+template<scalar S> [[nodiscard]] std::uint64_t shell_fingerprint(const ShellData<S> &shell) {
+  std::uint64_t hash = checkpoint_fingerprint_offset_basis;
+  const auto add = [&hash](const std::uint64_t word) {
+    hash = (hash ^ word) * 0x9e3779b97f4a7c15ULL; // odd, so that this step can be inverted and no information is lost
+    hash ^= hash >> 32;
+  };
+  const auto add_matrix = [&add](const Matrix_traits<S> &m) {
+    add(size1(m));
+    add(size2(m));
+    for (const auto i : range0(size1(m)))
+      for (const auto j : range0(size2(m))) {
+        const auto x = m(i, j);
+        add(std::bit_cast<std::uint64_t>(std::real(x)));
+        if constexpr (is_complex<S>::value) add(std::bit_cast<std::uint64_t>(std::imag(x)));
+      }
+  };
+  const auto add_subspace = [&add](const Invar &I) {
+    for (const auto i : range0(Invar::invdim)) add(static_cast<std::uint64_t>(I.getqn(i)));
+  };
+  for (const auto &[I, eig] : shell.diag) {
+    add_subspace(I);
+    add(eig.getnrkept());
+    for (const auto i : range0(eig.getnrall())) add(std::bit_cast<std::uint64_t>(double(eig.values.abs_zero(i))));
+    for (const auto i : range0(eig.U.size())) add_matrix(eig.U.get(i));
+  }
+  for (const auto &[I, rho] : shell.rho) {
+    add_subspace(I);
+    add_matrix(rho);
+  }
+  return hash;
+}
 
 template<typename MF> double trace(const DensMatDiagonal &w, MF mult) {
   double sum = 0;
@@ -305,17 +366,24 @@ template<scalar S>
   for (const auto &[A, eig] : previous) reduced[A] = Matrix_traits<S>::Zero(eig.getnrkept(), eig.getnrkept());
   for (const auto &[I, eig] : shell.diag) {
     const auto &layout = shell.substruct.at(I);
-    const auto &rho = shell.rho.at(I);
-    Matrix_traits<S> full = Matrix_traits<S>::Zero(eig.getnrall(), eig.getnrall());
-    if (rho.size()) full.topLeftCorner(rho.rows(), rho.cols()) = rho;
-    if (!shell.last)
-      for (const auto i : eig.Drange()) full(i, i) = shell.discarded.at(I)[i];
+    // The weights of the discarded states are a diagonal matrix. States from 'rows' on do not contribute.
+    const DiscardedWeights<S> weights(shell, I);
+    const std::size_t kept = eig.Krange().size();
+    auto rows = kept;
+    for (const auto s : eig.Drange())
+      if (weights[s] > negligible_weight) rows = s + 1;
+    if (!rows) continue;
     for (const auto i : range0(layout.combs())) {
       if (!layout.exists(i)) continue;
       const auto A = layout.ancestor(i);
-      const auto &U = eig.U.get(i);
-      const Matrix_traits<S> rhoU = full * U;
-      reduced.at(A).noalias() += (double(Sym.mult(I)) / double(Sym.mult(A))) * (U.adjoint() * rhoU);
+      const auto U = eig.U.get(i).topRows(rows);
+      Matrix_traits<S> rhoU(rows, U.cols());
+      if (kept) {
+        auto top = rhoU.topRows(kept);
+        gemm_nn<S>(S(1), shell.rho.at(I), U.topRows(kept), S(0), top);
+      }
+      for (std::size_t s = kept; s < rows; s++) rhoU.row(s) = weights[s] * U.row(s);
+      gemm_hn<S>(S(double(Sym.mult(I)) / double(Sym.mult(A))), U, rhoU, S(1), reduced.at(A));
     }
   }
   return reduced;
@@ -334,18 +402,18 @@ void check_reduction(const ShellData<S> &shell, const DensMatElements<S> &previo
   }
 }
 
-// Read-only view of the snapshot. The constructor reads all shells once, one at a time, and checks them. Afterwards only
-// the energies of the shells and the numbers of kept states are in memory; shell(N) reads the matrices again. The const
-// member functions can be called from several threads.
+// Read-only view of the snapshot. The constructor compares the manifest with the present run. shell(N) reads the files of one shell
+// and checks them. Each shell is built from the kept states of the preceding one, whose numbers stay in memory: the first calls of
+// shell(N) must be in the order of the shells. Afterwards the const member functions can be called from several threads.
 template<scalar S> class Snapshot {
  private:
   const Params &P;
   const Symmetry<S> &Sym;
   std::string dir;
   SnapshotManifest manifest_;
-  DensMatElements<S> seed_density_;
-  double max_transition_ = 0;
-  std::vector<DiagInfo<S>> kept_; // seed, then the kept states of each shell; without eigenvectors
+  bool complete; // the manifest contains the fingerprints
+  mutable std::vector<DiagInfo<S>> kept_; // seed, then the kept states of each shell read so far; without eigenvectors
+  mutable DensMatElements<S> seed_density_;
 
   [[nodiscard]] size_t index(const size_t N) const {
     if (N < first() || N > last()) throw std::out_of_range(fmt::format("Snapshot: shell {} is outside {} to {}", N, first(), last()));
@@ -366,40 +434,71 @@ template<scalar S> class Snapshot {
   void check_manifest() const {
     manifest_.require_same_calculation(describe_inputs<S>(P), dir);
     double total = 0;
-    bool complete = manifest_.shells.size() == P.Nmax - P.first_iteration();
-    for (Step step(P); complete && !step.end(); step.next()) {
+    bool all_shells = manifest_.shells.size() == P.Nmax - P.first_iteration();
+    for (Step step(P); all_shells && !step.end(); step.next()) {
       const auto it = manifest_.shells.find(step.ndx());
-      complete = it != manifest_.shells.end() && std::abs(it->second.scale - step.scale()) <= 1e-12 * step.scale();
-      if (complete) total += it->second.wn;
+      all_shells = it != manifest_.shells.end() && std::abs(it->second.scale - step.scale()) <= 1e-12 * step.scale();
+      if (all_shells) total += it->second.wn;
     }
-    if (!complete) throw std::runtime_error(fmt::format("The shells listed in {}/{} are not those of this run", dir, fn_manifest));
+    if (!all_shells) throw std::runtime_error(fmt::format("The shells listed in {}/{} are not those of this run", dir, fn_manifest));
     if (!(std::abs(total - 1.0) <= 1e-10)) throw std::runtime_error(fmt::format("Inconsistent snapshot: the weights of the shells add up to {}", total));
+    for (const auto &N : manifest_.shells | ranges::views::keys)
+      for (const auto &prefix : {"unitary"s, fn_rhoFDM})
+        if (const auto fn = dir + "/" + prefix + std::to_string(N); !std::filesystem::exists(fn))
+          throw std::runtime_error(fmt::format("Can't open file {} for reading: the snapshot is not complete", fn));
+  }
+
+  // Kept states of a shell, without copying the eigenvectors
+  [[nodiscard]] static DiagInfo<S> kept_states(DiagInfo<S> &diag) {
+    DiagInfo<S> kept;
+    for (auto &[I, eig] : diag) {
+      const auto U = std::exchange(eig.U, {});
+      auto &copy = kept[I] = eig;
+      eig.U = std::move(U);
+      copy.truncate_perform();
+      copy.clear_eigenvectors();
+    }
+    return kept;
+  }
+
+  Snapshot(const std::string &dir_, SnapshotManifest manifest, const bool complete_, const DiagInfo<S> &seed, const Params &P_, const Symmetry<S> &Sym_)
+    : P(P_), Sym(Sym_), dir(dir_), manifest_(std::move(manifest)), complete(complete_) {
+    check_manifest();
+    kept_.reserve(last() - first() + 2);
+    kept_.push_back(seed);
   }
 
  public:
   // seed: eigenvalues from data; P: parameters of the present run
   Snapshot(const std::string &dir_, const DiagInfo<S> &seed, const Params &P_, const Symmetry<S> &Sym_)
-    : P(P_), Sym(Sym_), dir(dir_), manifest_(SnapshotManifest::load(dir_)) {
-    check_manifest();
-    kept_.reserve(last() - first() + 2);
-    kept_.push_back(seed);
-    DensMatElements<S> previous; // density matrix of the preceding shell
-    for (size_t N = first(); N <= last(); N++) {
-      auto current = shell(N);
-      double later = 0;
-      for (size_t n = N + 1; n <= last(); n++) later += record(n).wn;
-      check_shell(current, later, Sym, P.T);
-      if (N > first()) check_reduction(current, previous, previous_basis(N), Sym);
-      if (N == first()) seed_density_ = reduced_density_matrix(current, seed, Sym);
-      max_transition_ = std::max(max_transition_, max_transition(current.diag));
-      previous.swap(current.rho);
-      current.diag.truncate_perform();
-      current.diag.clear_eigenvectors();
-      kept_.push_back(std::move(current.diag));
-    }
-  }
+    : Snapshot(dir_, SnapshotManifest::load(dir_), true, seed, P_, Sym_) {}
   Snapshot(const Snapshot &) = delete;
   Snapshot &operator=(const Snapshot &) = delete;
+
+  // Called in the snapshot run: verifies the files in 'dir' and returns the complete manifest.
+  [[nodiscard]] static SnapshotManifest complete_manifest(const std::string &dir, SnapshotManifest manifest, const DiagInfo<S> &seed, const Params &P,
+                                                          const Symmetry<S> &Sym) {
+    const Snapshot snapshot(dir, std::move(manifest), false, seed, P, Sym);
+    auto result = snapshot.manifest();
+    snapshot.verify(&result);
+    return result;
+  }
+
+  // Reads all shells and checks in addition that the density matrix of each shell follows from that of the next one. This takes about as
+  // long as the backward sweep. Enters the quantities that are calculated from the files in 'record'.
+  void verify(SnapshotManifest *record = nullptr) const {
+    DensMatElements<S> previous; // density matrix of the preceding shell
+    if (record) record->max_transition = 0;
+    for (size_t N = first(); N <= last(); N++) {
+      auto current = shell(N);
+      if (N > first()) check_reduction(current, previous, previous_basis(N), Sym);
+      if (record) {
+        record->max_transition = std::max(record->max_transition, max_transition(current.diag));
+        record->shells.at(N).fingerprint = shell_fingerprint(current);
+      }
+      previous.swap(current.rho);
+    }
+  }
 
   [[nodiscard]] size_t first() const noexcept { return P.first_iteration(); }
   [[nodiscard]] size_t last() const noexcept { return P.Nmax - 1; }
@@ -407,14 +506,19 @@ template<scalar S> class Snapshot {
   [[nodiscard]] const ShellRecord &record(const size_t N) const { return manifest_.shells.at(N); }
 
   // Basis from which shell N is built: the kept states of shell N-1, or the seed for the first shell. No eigenvectors.
-  [[nodiscard]] const DiagInfo<S> &previous_basis(const size_t N) const { return kept_.at(index(N)); }
-  // Kept states of shell N without eigenvectors, for MatrixElements::trim(). All states for the last shell.
-  [[nodiscard]] const DiagInfo<S> &kept_basis(const size_t N) const { return kept_.at(index(N) + 1); }
+  [[nodiscard]] const DiagInfo<S> &previous_basis(const size_t N) const {
+    if (index(N) >= kept_.size()) throw std::logic_error(fmt::format("Snapshot: shell {} is needed before shell {}", N - 1, N));
+    return kept_[index(N)];
+  }
 
   // Full density matrix, traced over all sites added to the seed. Gives the exact expectation values of all operators of the seed.
-  [[nodiscard]] const DensMatElements<S> &seed_density() const noexcept { return seed_density_; }
+  // Known when the first shell has been read.
+  [[nodiscard]] const DensMatElements<S> &seed_density() const {
+    if (kept_.size() < 2) throw std::logic_error("Snapshot: the first shell has not been read");
+    return seed_density_;
+  }
   // Bound for the absolute values of the energies in all partial spectral functions.
-  [[nodiscard]] double max_transition() const noexcept { return max_transition_; }
+  [[nodiscard]] double max_transition() const noexcept { return manifest_.max_transition; }
 
   // Reads shell N from the disk.
   [[nodiscard]] ShellData<S> shell(const size_t N) const {
@@ -427,14 +531,19 @@ template<scalar S> class Snapshot {
     s.diag.load_foreign(N, P, source);
     for (auto &eig : s.diag.eigs()) eig.values.set_shell_offset(s.record.shell_offset); // for abs_G(), not in the file
     s.rho.load_foreign(N, P, fn_rhoFDM, source);
-    if (!s.last) {
-      DensMatElements<S> weights;
-      weights.load_foreign(N, P, fn_rhoDD, source);
-      for (const auto &[I, m] : weights) {
-        auto &w = s.discarded[I];
-        for (const auto i : range0(size1(m))) w.push_back(std::real(m(i, i)));
+    if (!s.last)
+      for (const auto &[I, eig] : s.diag) {
+        auto &w = s.discarded[I] = std::vector<double>(eig.getnrall(), 0.0);
+        for (const auto i : eig.Drange()) w[i] = s.record.weight(eig.values.abs_zero(i), P.T);
       }
-    }
+    if (index(N) + 1 < kept_.size()) return s; // already checked
+    double later = 0;
+    for (size_t n = N + 1; n <= last(); n++) later += record(n).wn;
+    check_shell(s, later, Sym, P.T);
+    if (complete && shell_fingerprint(s) != s.record.fingerprint)
+      throw std::runtime_error(fmt::format("Inconsistent snapshot, shell {}: the files are not those that the mpnrg=snapshot run wrote", N));
+    if (N == first()) seed_density_ = reduced_density_matrix(s, kept_.front(), Sym);
+    kept_.push_back(kept_states(s.diag));
     return s;
   }
 };

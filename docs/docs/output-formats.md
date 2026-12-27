@@ -46,7 +46,7 @@ can change between releases.
 | `DONE` | `done=true` and successful completion | Empty file that marks success. |
 | `unitaryN`, `rhoN`, `rhofdmN`, `rhogsN`, `rhoddN` | Needed by a second sweep or by `resume=true` | [Boost archives](#workdir-files) in the temporary workdir or the checkpoint directory. |
 | `tdnrg_scales`, a copy of `seed.vec` | `tdnrg=initial` | Energy scales and seed of the initial Hamiltonian, in the checkpoint directory. |
-| `unitaryN`, `rhofdmN`, `rhoddN`, `mpnrg_manifest` | `mpnrg=snapshot` | [Snapshot](mpnrg.md#files) for multipoint NRG, in the checkpoint directory. |
+| `unitaryN`, `rhofdmN`, `mpnrg_manifest` | `mpnrg=snapshot` | [Snapshot](mpnrg.md#files) for multipoint NRG, in the checkpoint directory. |
 | `.nrg.lock` | `--checkpoint-dir` | Lock that prevents simultaneous use of the directory. |
 
 Extension modules in C++ or Mathematica can write further files.
