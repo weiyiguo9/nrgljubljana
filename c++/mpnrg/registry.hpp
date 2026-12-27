@@ -38,6 +38,7 @@ struct AndersonOperators {
   double car_residual = 0;         // largest deviation from the canonical anticommutation relations of d, d^dag
   double interaction_residual = 0; // see check_interaction()
   OperatorSet<S> operators;        // d, q (4 each), n (2) and contacts (16), see d_id(), q_id(), n_id(), contact_id()
+  OperatorSet<S> canonical;        // the eight operators of canonical_forms()
 
   [[nodiscard]] const auto &d(const Leg &leg) const { return operators.at(d_id(leg)); }
   [[nodiscard]] const auto &q(const Leg &leg) const { return operators.at(q_id(leg)); }
@@ -160,6 +161,11 @@ template<scalar S>
       if (max_abs(contact) <= tolerance * std::abs(U)) contact = TransferOperator<S>(contact.transfer(), contact.parity());
       ops[contact_id(a, b)] = std::move(contact);
     }
+
+  for (const auto spin : both_spins)
+    for (const auto &id : {d_id({spin, false}), q_id({spin, false}), n_id(spin)}) result.canonical[id] = ops.at(id);
+  result.canonical[pair_id] = product(result.d(down), result.d(up));
+  result.canonical[flip_id] = product(result.d({Spin::down, true}), result.d(up));
 
   result.interaction_residual = check_interaction(diag, result.d(up), result.d(down), result.contact(up, down));
   const double scale = std::max(seed_energy_scale(diag), std::abs(U));

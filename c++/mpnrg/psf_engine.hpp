@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -94,47 +95,105 @@ template<scalar S>
   return sum;
 }
 
+// Requested functions in terms of the canonical operators. Requests with the same canonical tuple are multiples of one function.
+// Only identities between operators are used, not relations between different functions: S[A,B] = S[B^dag,A^dag]^* is not exact in
+// the sector KD.
+struct CanonicalRequests {
+  using Factor = std::pair<OperatorId, bool>; // canonical operator, adjoint
+  using Tuple = std::vector<Factor>;
+  struct Multiple {
+    std::optional<std::size_t> function; // index in 'functions'; none if the function vanishes
+    double coefficient = 0;
+  };
+  std::vector<Tuple> functions;    // the different ones
+  std::vector<Multiple> multiples; // [request]
+
+  // 'transfers' contains the transfers of the canonical operators.
+  CanonicalRequests(const std::vector<OperatorTuple> &requests, const std::map<OperatorId, CanonicalForm> &forms, const std::map<OperatorId, Transfer> &transfers) {
+    std::map<Tuple, std::size_t> index;
+    for (const auto &names : requests) {
+      Tuple tuple;
+      double coefficient = 1;
+      Transfer sum;
+      for (const auto &name : names) {
+        const auto &form = forms.at(name);
+        const auto transfer = transfers.at(form.id);
+        tuple.emplace_back(form.id, form.adjoint);
+        coefficient *= form.coefficient;
+        sum = sum + (form.adjoint ? -transfer : transfer);
+      }
+      if (coefficient == 0 || sum != Transfer{}) {
+        multiples.emplace_back();
+        continue;
+      }
+      const auto [it, inserted] = index.try_emplace(tuple, functions.size());
+      if (inserted) functions.push_back(tuple);
+      multiples.push_back({it->second, coefficient});
+    }
+  }
+};
+
+inline void scale(PsfEntry &entry, const double factor) {
+  entry.total_weight *= factor;
+  for (auto *weights : {&entry.weights, &entry.clamped_weight})
+    for (auto &w : *weights) w *= factor;
+}
+
 template<scalar S>
-[[nodiscard]] std::vector<PsfEntry> calculate_psfs(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
+[[nodiscard]] std::vector<PsfEntry> calculate_psfs(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
                                                    const std::vector<OperatorTuple> &requests, const Symmetry<S> &Sym,
                                                    const std::optional<LogGrid> &grid, const double zero_tol) {
-  std::map<OperatorId, std::vector<std::size_t>> averages; // indices of the requests with one operator
-  std::map<OperatorId, std::vector<std::size_t>> pairs;    // and with two operators, by the first one
+  using Factor = CanonicalRequests::Factor;
+  std::map<OperatorId, Transfer> transfers;
+  for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
+  const CanonicalRequests canonical(requests, canonical_forms(anderson.U), transfers);
+  const auto &functions = canonical.functions;
+  std::map<Factor, std::vector<std::size_t>> averages; // indices of the functions of one operator
+  std::map<Factor, std::vector<std::size_t>> pairs;    // and of two operators, by the first one
   OperatorSet<S> needed;
-  for (const auto k : range0(requests.size())) {
-    const auto &names = requests[k];
-    if (names.size() > max_implemented_operators) throw std::logic_error("mpnrg: PSF with more than two operators.");
-    (names.size() == 1 ? averages : pairs)[names.front()].push_back(k);
-    for (const auto &name : names) needed.try_emplace(name, operators.at(name));
+  std::set<OperatorId> adjoints;
+  for (const auto k : range0(functions.size())) {
+    const auto &factors = functions[k];
+    if (factors.size() > max_implemented_operators) throw std::logic_error("mpnrg: PSF with more than two operators.");
+    (factors.size() == 1 ? averages : pairs)[factors.front()].push_back(k);
+    for (const auto &[id, is_adjoint] : factors) {
+      needed.try_emplace(id, anderson.canonical.at(id));
+      if (is_adjoint) adjoints.insert(id);
+    }
   }
-  std::vector<S> sums(requests.size(), S{});
-  std::vector<PeakCollector<S>> peaks(requests.size(), PeakCollector<S>(grid, zero_tol));
+  std::vector<S> sums(functions.size(), S{});
+  std::vector<PeakCollector<S>> peaks(functions.size(), PeakCollector<S>(grid, zero_tol));
 
+  fmt::print("mpnrg: {} functions, {} different ones of {} operators\n", requests.size(), functions.size(), needed.size());
   Replay<S> replay(Sym, std::move(needed), diag_seed);
   for (auto N = snapshot.first(); N <= snapshot.last(); N++) {
     const auto shell = snapshot.shell(N); // the only shell in memory
     replay.advance(shell.diag, shell.substruct);
     if (ranges::all_of(shell.diag.eigs(), [](const auto &eig) { return eig.Drange().empty(); })) continue;
-    for (const auto &[name, indices] : averages)
-      for (const auto k : indices) sums[k] += shell_expectation(shell, replay.at(name));
-    for (const auto &[name, indices] : pairs) {
-      const auto rho_A = density_times(shell, replay.at(name));
-      for (const auto k : indices) shell_two_point(shell, rho_A, replay.at(requests[k].back()), peaks[k]);
+    OperatorSet<S> adjoint_operators;
+    for (const auto &id : adjoints) adjoint_operators.emplace(id, adjoint(replay.at(id)));
+    const auto op = [&](const Factor &f) -> const TransferOperator<S> & { return f.second ? adjoint_operators.at(f.first) : replay.at(f.first); };
+    for (const auto &[factor, indices] : averages)
+      for (const auto k : indices) sums[k] += shell_expectation(shell, op(factor));
+    for (const auto &[factor, indices] : pairs) {
+      const auto rho_A = density_times(shell, op(factor));
+      for (const auto k : indices) shell_two_point(shell, rho_A, op(functions[k].back()), peaks[k]);
     }
   }
 
   std::vector<PsfEntry> entries;
-  for (const auto k : range0(requests.size())) {
-    if (requests[k].size() == 1) {
-      PsfEntry e;
-      e.operators = requests[k];
-      e.weights = {sums[k]};
-      e.total_weight = sums[k];
-      entries.push_back(std::move(e));
+  for (const auto r : range0(requests.size())) {
+    const auto &[k, coefficient] = canonical.multiples[r];
+    PsfEntry e;
+    if (requests[r].size() == 1) {
+      e.weights = {k ? sums[*k] : S{}};
+      e.total_weight = e.weights.front();
     } else {
-      entries.push_back(peaks[k].entry(requests[k]));
-      peaks[k] = PeakCollector<S>(grid, zero_tol);
+      e = (k ? peaks[*k] : PeakCollector<S>(grid, zero_tol)).entry(requests[r]);
     }
+    e.operators = requests[r];
+    if (k) scale(e, coefficient);
+    entries.push_back(std::move(e));
   }
   return entries;
 }
@@ -275,7 +334,7 @@ void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_se
     grid.emplace(P.mpnrg_bins, eps_min, eps_max);
     fmt::print("mpnrg: grid with {} bins per decade from {} to {}, {} points\n", grid->n_dec(), grid->eps_min(), grid->energy(grid->M()), grid->num_bins());
   }
-  auto entries = calculate_psfs(snapshot, diag_seed, anderson.operators, requests, Sym, grid, zero_tol);
+  auto entries = calculate_psfs(snapshot, diag_seed, anderson, requests, Sym, grid, zero_tol);
   write_psfs(snapshot, anderson, requests, P, std::move(entries), grid, eps_max, zero_tol);
 }
 

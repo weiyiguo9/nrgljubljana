@@ -52,6 +52,41 @@ inline constexpr std::array<Leg, 4> all_legs{Leg{Spin::up, false}, Leg{Spin::dow
   return names;
 }
 
+// All operators are multiples of eight canonical ones or of their adjoints: d_s, q_s, n_s and
+inline const OperatorId pair_id = "pair"; // d_down d_up
+inline const OperatorId flip_id = "flip"; // d^dag_down d_up
+// These two names are internal; they are not accepted in a request.
+
+// O = coefficient C or O = coefficient C^dag, where C is the canonical operator 'id'. The coefficients are real.
+struct CanonicalForm {
+  OperatorId id;
+  bool adjoint = false;
+  double coefficient = 1;
+};
+
+// The canonical forms of all names of adjoint_names(). From q_s = U n_s' d_s, with s' opposite to s, follows
+//   {q_s, d^dag_s} = U n_s',  {q_s, d_s'} = +-U d_down d_up and {q_s, d^dag_s'} = -U d^dag_s' d_s,  {q_s, d_s} = 0,
+// with the upper sign for s = up, and {q^dag_a, d^dag_b} = {q_a, d_b}^dag.
+[[nodiscard]] inline std::map<OperatorId, CanonicalForm> canonical_forms(const double U) {
+  std::map<OperatorId, CanonicalForm> forms;
+  for (const auto spin : both_spins) {
+    const bool up = spin == Spin::up;
+    const auto other = up ? Spin::down : Spin::up;
+    const Leg d{spin, false};
+    forms[n_id(spin)] = {n_id(spin), false, 1.0};
+    for (const bool dagger : {false, true}) {
+      const auto a = dagger ? conjugate(d) : d;
+      forms[d_id(a)] = {d_id(d), dagger, 1.0};
+      forms[q_id(a)] = {q_id(d), dagger, 1.0};
+      forms[contact_id(a, a)] = {n_id(other), false, 0.0};
+      forms[contact_id(a, conjugate(a))] = {n_id(other), false, U};
+      forms[contact_id(a, {other, dagger})] = {pair_id, dagger, up ? U : -U};
+      forms[contact_id(a, {other, !dagger})] = {flip_id, up == dagger, -U}; // d^dag_up d_down = flip^dag
+    }
+  }
+  return forms;
+}
+
 } // namespace NRG::mpnrg
 
 #endif

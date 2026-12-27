@@ -120,6 +120,10 @@ eigenvalues are not consistent with this form of the interaction, e.g. with furt
 `psf.h5` contains exactly one entry for each different line, in the order of the request. PSFs that vanish by symmetry, such as that of
 `d_up d_up`, have no peaks.
 
+All these operators are real multiples of $d_\sigma$, $q_\sigma$, $n_\sigma$, $d_\downarrow d_\uparrow$ and $d^\dagger_\downarrow d_\uparrow$, or of
+their adjoints. `nrg` propagates only these eight, and calculates PSFs that differ by a factor once. The log contains the number of
+different functions.
+
 The PSFs are evaluated by [`nrg-mpvertex`](tools.md#nrg-mpvertex). `nrg-mpvertex --request FILE` writes the list of PSFs that its
 evaluation needs, in this format. After the runs for all $z$, `nrg-mpvertex */psf.h5` merges the files and writes the self-energies, the
 class $K_1$ of the four-point vertex and the vertex up to the order $U^2$ to [`mpvertex.h5`](hdf5-output.md#mpvertexh5).
@@ -156,7 +160,7 @@ If the adjoint of a requested PSF is also requested, the run prints the differen
 the relative difference of the distributions, $\sum_b\lvert S_b-S'_b\rvert/\sum_b\lvert S_b\rvert$ (with the larger of the two denominators). The second number is a truncation error, see the
 [definition](#definition). It decreases as `keep` increases.
 
-The run keeps one shell of the snapshot in memory, and the matrices of all operators in the request between the states of this shell.
+The run keeps one shell of the snapshot in memory, and the matrices of the operators between the states of this shell.
 
 ## Files
 

@@ -198,6 +198,37 @@ TYPED_TEST(MpnrgTwoPoint, starts_at_a_later_shell) {
   }
 }
 
+TEST(MpnrgPsf, CanonicalRequests) { // NOLINT
+  using Factor = CanonicalRequests::Factor;
+  const Chain<double> chain;
+  const auto ops = make_anderson_operators(chain.seed_operators, chain.seed);
+  const double U = ops.U;
+  std::map<OperatorId, Transfer> transfers;
+  for (const auto &[id, op] : ops.canonical) transfers.emplace(id, op.transfer());
+  const CanonicalRequests c({{"contact:q_up,d_down", "contact:qdag_up,ddag_down"},   // U^2 S[pair, pair^dag]
+                             {"contact:q_down,d_up", "contact:qdag_up,ddag_down"},   // the same with the opposite sign
+                             {"contact:qdag_up,ddag_down", "contact:q_up,d_down"},   // the other order is a different function
+                             {"d_up", "ddag_up"},
+                             {"contact:q_up,ddag_down", "contact:q_down,ddag_up"},   // U^2 S[flip, flip^dag]
+                             {"contact:q_up,d_up", "contact:qdag_up,ddag_up"},       // zero operators
+                             {"d_up", "ddag_down"},                                  // zero by symmetry
+                             {"contact:q_up,ddag_up"},
+                             {"n_down"}},
+                            canonical_forms(U), transfers);
+  EXPECT_EQ(c.functions, (std::vector<CanonicalRequests::Tuple>{{Factor("pair", false), Factor("pair", true)},
+                                                                {Factor("pair", true), Factor("pair", false)},
+                                                                {Factor("d_up", false), Factor("d_up", true)},
+                                                                {Factor("flip", false), Factor("flip", true)},
+                                                                {Factor("n_down", false)}}));
+  const std::vector<std::optional<std::size_t>> functions{0, 0, 1, 2, 3, std::nullopt, std::nullopt, 4, 4};
+  const std::vector<double> coefficients{U * U, -U * U, U * U, 1, U * U, 0, 0, U, 1};
+  ASSERT_EQ(c.multiples.size(), functions.size());
+  for (const auto r : range0(functions.size())) {
+    EXPECT_EQ(c.multiples[r].function, functions[r]) << r;
+    EXPECT_DOUBLE_EQ(c.multiples[r].coefficient, coefficients[r]) << r;
+  }
+}
+
 TEST(MpnrgPsf, PeakCollector) { // NOLINT
   using S = std::complex<double>;
   const LogGrid grid(2, 0.1, 1.0);

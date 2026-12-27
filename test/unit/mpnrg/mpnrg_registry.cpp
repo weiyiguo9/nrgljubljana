@@ -88,6 +88,34 @@ TYPED_TEST(MpnrgRegistry, closed_forms) {
   EXPECT_EQ(ops.contact(up, down_dag).transfer(), (Transfer{0, -2}));
 }
 
+// Every requested name against its canonical form, both as matrices in the seed
+TYPED_TEST(MpnrgRegistry, canonical_forms) {
+  using S = TypeParam;
+  Chain<S> chain;
+  const auto ops = make_anderson_operators(chain.seed_operators, chain.seed);
+  EXPECT_EQ(ops.canonical.size(), 8u);
+  const auto pair = chain.fock_operator(shell::product(shell::c(impurity, Spin::down), shell::c(impurity, Spin::up)), {-2, 0}, Parity::even);
+  const auto flip = chain.fock_operator(shell::product(shell::cdag(impurity, Spin::down), shell::c(impurity, Spin::up)), {0, -2}, Parity::even);
+  check("d_down d_up, d^dag_down d_up - Fock space",
+        std::max(max_abs(ops.canonical.at(pair_id) - pair), max_abs(ops.canonical.at(flip_id) - flip)), exact);
+  const auto forms = canonical_forms(ops.U);
+  const auto names = adjoint_names();
+  ASSERT_EQ(forms.size(), names.size());
+  double residual = 0;
+  for (const auto &name : names | ranges::views::keys) {
+    const auto &form = forms.at(name);
+    const auto &op = ops.operators.at(name);
+    if (form.coefficient == 0) {
+      EXPECT_TRUE(op.empty()) << name;
+      continue;
+    }
+    EXPECT_FALSE(op.empty()) << name;
+    const auto &canonical = ops.canonical.at(form.id);
+    residual = std::max(residual, max_abs(op - S(form.coefficient) * (form.adjoint ? adjoint(canonical) : canonical)));
+  }
+  check("26 operators - coefficients times canonical operators", residual, exact);
+}
+
 // The seed written by the initializer for a SIAM with U=1
 TYPED_TEST(MpnrgRegistry, seed_from_data_file) {
   using S = TypeParam;
