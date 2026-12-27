@@ -120,7 +120,7 @@ TEST(Keldysh, MirrorWithoutSymmetricMesh) {
       TwoPointSpectrum first{zeta, {}}, second{zeta, {}};
       for (std::size_t k = 0; k < energies.size(); k++)
         (k % 3 == 1 ? first : second).weights.push_back({energies[k], {0.1 + 0.2 * static_cast<double>(k), 0.3}, {-0.4, 0.07 * static_cast<double>(k)}});
-      const auto values = keldysh_values({first, second}, omega, broadening, 3);
+      const auto values = keldysh_values({&first, &second}, omega, broadening, 3);
       for (std::size_t s = 0; s < 2; s++)
         for (std::size_t i = 0; i < omega.size(); i++) {
           Complex retarded = 0.0, keldysh = 0.0;
@@ -140,7 +140,7 @@ TEST(Keldysh, KernelOfPartialSpectralFunctions) {
   for (const int zeta : {-1, 1}) {
     const TwoPointSpectrum spectrum{zeta, {{-0.4, {0.1, 0.2}, {0.5, 0.1}}, {0.0, 0.3, {0.3, -0.4}}, {0.9, {0.7, -0.1}, 0.05}}};
     const std::vector<double> frequencies{-0.8, 0.0, 0.35};
-    const auto values = keldysh_values({spectrum}, frequencies, {Broadening::Kernel::lorentzian, 0.0, gamma});
+    const auto values = keldysh_values({&spectrum}, frequencies, {Broadening::Kernel::lorentzian, 0.0, gamma});
     for (std::size_t i = 0; i < frequencies.size(); i++)
       for (const int k1 : {1, 2})
         for (const int k2 : {1, 2}) {
@@ -199,7 +199,7 @@ TEST(Keldysh, SelfEnergyOfAContinuum) {
   const std::vector<double> omega{-0.3, -0.1, -0.03, -0.01, 0.0, 0.01, 0.03, 0.05, 0.1, 0.2, 0.3};
   double scale = 0.0, error = 0.0, dissipation_error = 0.0, lorentzian_error = 0.0;
   for (const auto kernel : {Broadening::Kernel::log_gaussian, Broadening::Kernel::lorentzian}) {
-    const auto values = keldysh_values(spectra, omega, {kernel, 0.06, 0.3 * T});
+    const auto values = keldysh_values(list_of(spectra), omega, {kernel, 0.06, 0.3 * T});
     for (std::size_t i = 0; i < omega.size(); i++) {
       const auto sigma = estimate_self_energy(values[0][i].value, values[1][i].value, values[2][i].value, values[3][i].value, H).symmetric;
       const Complex z(omega[i], 1e-12);

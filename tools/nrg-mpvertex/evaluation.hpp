@@ -147,21 +147,16 @@ class Spectra {
 };
 
 // Evaluates several spectra of the same statistics at the given frequencies: [spectrum][frequency].
-using Evaluator = std::function<std::vector<std::vector<Sample>>(const std::vector<TwoPointSpectrum> &, const std::vector<double> &)>;
+using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumList &, const std::vector<double> &)>;
 
 [[nodiscard]] inline Evaluator matsubara_evaluator(const Spectra &spectra) {
-  return [T = spectra.T()](const std::vector<TwoPointSpectrum> &input, const std::vector<double> &omega) {
-    std::vector<std::vector<Sample>> result;
-    for (const auto &spectrum : input) {
-      auto &values = result.emplace_back();
-      for (const double w : omega) values.push_back(matsubara_value(spectrum, w, T));
-    }
-    return result;
+  return [T = spectra.T(), jobs = spectra.options().jobs](const SpectrumList &input, const std::vector<double> &omega) {
+    return matsubara_values(input, omega, T, jobs);
   };
 }
 
 [[nodiscard]] inline Evaluator keldysh_evaluator(const Spectra &spectra, const Broadening &broadening) {
-  return [broadening, jobs = spectra.options().jobs](const std::vector<TwoPointSpectrum> &input, const std::vector<double> &omega) {
+  return [broadening, jobs = spectra.options().jobs](const SpectrumList &input, const std::vector<double> &omega) {
     return keldysh_values(input, omega, broadening, jobs);
   };
 }
@@ -178,10 +173,10 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const std::vect
 
   const auto estimates = spectra.estimates();
   const auto weight    = 1.0 / static_cast<double>(estimates);
-  std::vector<TwoPointSpectrum> input;
+  SpectrumList input;
   for (std::size_t s = 0; s < 2; s++)
     for (std::size_t kind = 0; kind < 4; kind++)
-      for (std::size_t e = 0; e < estimates; e++) input.push_back(spectra.fermionic(s, kind, e));
+      for (std::size_t e = 0; e < estimates; e++) input.push_back(&spectra.fermionic(s, kind, e));
   const auto samples = evaluator(input, result.fermionic);
   for (std::size_t s = 0; s < 2; s++) {
     auto &spin = result.spins[s];
@@ -220,7 +215,7 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const std::vect
   for (const double omega : result.bosonic) arguments.push_back(0.0 - omega);
   for (const int n : lattice) arguments.push_back(-n * m.unit);
   input.clear();
-  for (const auto &item : spectra.bosonic()) input.push_back(item.second);
+  for (const auto &item : spectra.bosonic()) input.push_back(&item.second);
   const auto values = evaluator(input, arguments);
   std::vector<K1Lattice> k1(spin_configurations.size());
   for (std::size_t b = 0; b < input.size(); b++) {

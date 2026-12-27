@@ -13,6 +13,7 @@
 #define _nrg_mpvertex_two_point_hpp_
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -113,7 +114,7 @@ struct Sample {
   return sum_of_terms / result; // infinite at a zero
 }
 
-// G(z) for a complex frequency.
+// G(z) for one complex frequency.
 [[nodiscard]] inline Sample evaluate_at(const TwoPointSpectrum &spectrum, const Complex z) {
   Complex sum      = 0.0;
   double magnitude = 0.0;
@@ -144,9 +145,54 @@ struct Sample {
   return {Block::Constant(1, 1, sum), amplification(magnitude, std::abs(sum))};
 }
 
-[[nodiscard]] inline Sample matsubara_value(const TwoPointSpectrum &spectrum, const double omega, const double T) {
-  if (omega == 0.0) return static_value(spectrum, T);
-  return evaluate_at(spectrum, Complex(0.0, omega));
+// Several spectra, which stay where they are.
+using SpectrumList = std::vector<const TwoPointSpectrum *>;
+
+[[nodiscard]] inline SpectrumList list_of(const std::vector<TwoPointSpectrum> &spectra) {
+  SpectrumList list;
+  for (const auto &spectrum : spectra) list.push_back(&spectrum);
+  return list;
+}
+
+// Values at the Matsubara frequencies omega (without the factor i): result[spectrum][frequency]. The frequencies are divided into blocks, and
+// the loops over the frequencies of a block are vectorized. The sum over the energies has the same order for each frequency, so the
+// result does not depend on the number of threads.
+[[nodiscard]] inline std::vector<std::vector<Sample>> matsubara_values(const SpectrumList &spectra, const std::vector<double> &omega, const double T,
+                                                                       const std::size_t jobs = 1) {
+  constexpr std::size_t block = 16;
+  constexpr double smallest_task = 1e5; // terms per thread that are worth its start
+  std::vector<std::vector<Sample>> result;
+  for (const auto *spectrum : spectra) {
+    struct Term {
+      double energy, re, im, magnitude; // weight (first - zeta second) of the resolvent, and its absolute value
+    };
+    std::vector<Term> terms;
+    terms.reserve(spectrum->weights.size());
+    for (const auto &w : spectrum->weights) {
+      const auto c = w.first - static_cast<double>(spectrum->zeta) * w.second;
+      terms.push_back({w.energy, c.real(), c.imag(), std::abs(c)});
+    }
+    auto &values = result.emplace_back(omega.size());
+    const auto evaluate_block = [&](const std::size_t b) {
+      const auto begin = b * block, count = std::min(block, omega.size() - begin);
+      std::array<double, block> x{}, re{}, im{}, magnitude{};
+      std::copy_n(omega.begin() + static_cast<std::ptrdiff_t>(begin), count, x.begin());
+      for (const auto &term : terms) // c/(i x - e) = -c (e + i x)/(e^2 + x^2)
+        for (std::size_t f = 0; f < block; f++) {
+          const double norm = 1.0 / (term.energy * term.energy + x[f] * x[f]);
+          re[f] += (term.im * x[f] - term.re * term.energy) * norm;
+          im[f] -= (term.re * x[f] + term.im * term.energy) * norm;
+          magnitude[f] += term.magnitude * std::sqrt(norm);
+        }
+      for (std::size_t f = 0; f < count; f++) {
+        const Complex sum(re[f], im[f]);
+        values[begin + f] = x[f] == 0.0 ? static_value(*spectrum, T) : Sample{Block::Constant(1, 1, sum), amplification(magnitude[f], std::abs(sum))};
+      }
+    };
+    const auto useful = static_cast<std::size_t>(static_cast<double>(terms.size()) * static_cast<double>(omega.size()) / smallest_task);
+    Tools::for_each_index((omega.size() + block - 1) / block, std::clamp<std::size_t>(useful, 1, jobs), evaluate_block);
+  }
+  return result;
 }
 
 // Broadening for real frequencies, Lihm et al., Eqs. (E4) and (E5). 'gamma' is an energy.
@@ -339,23 +385,23 @@ class MirroredResponse {
 };
 
 // Keldysh components of several spectra with the same statistics: result[spectrum][frequency].
-[[nodiscard]] inline std::vector<std::vector<Sample>> keldysh_values(const std::vector<TwoPointSpectrum> &spectra, const std::vector<double> &omega,
+[[nodiscard]] inline std::vector<std::vector<Sample>> keldysh_values(const SpectrumList &spectra, const std::vector<double> &omega,
                                                                      const Broadening &broadening, const std::size_t jobs = 1) {
   if (!(broadening.gamma > 0.0) || !(broadening.sigma >= 0.0) || !std::isfinite(broadening.gamma) || !std::isfinite(broadening.sigma))
     throw std::invalid_argument("The broadening needs gamma > 0 and sigma >= 0.");
   std::vector<std::vector<Sample>> result(spectra.size(), std::vector<Sample>(omega.size()));
   if (spectra.empty()) return result;
-  const int zeta = spectra.front().zeta;
+  const int zeta = spectra.front()->zeta;
   std::vector<double> energies;
-  for (const auto &spectrum : spectra) {
-    if (spectrum.zeta != zeta) throw std::invalid_argument("Spectra with different statistics.");
-    for (const auto &w : spectrum.weights) energies.push_back(w.energy);
+  for (const auto *spectrum : spectra) {
+    if (spectrum->zeta != zeta) throw std::invalid_argument("Spectra with different statistics.");
+    for (const auto &w : spectrum->weights) energies.push_back(w.energy);
   }
   std::sort(energies.begin(), energies.end());
   energies.erase(std::unique(energies.begin(), energies.end()), energies.end());
   std::vector<std::vector<std::size_t>> positions(spectra.size());
   for (std::size_t s = 0; s < spectra.size(); s++)
-    for (const auto &w : spectra[s].weights)
+    for (const auto &w : spectra[s]->weights)
       positions[s].push_back(static_cast<std::size_t>(std::lower_bound(energies.begin(), energies.end(), w.energy) - energies.begin()));
   const MirroredResponse responses(omega, std::move(energies), zeta, broadening);
   const auto convolve = [&](const std::size_t i, const std::vector<Complex> &response) {
@@ -363,7 +409,7 @@ class MirroredResponse {
       Complex retarded = 0.0, advanced = 0.0, keldysh = 0.0;
       double magnitude = 0.0;
       for (std::size_t k = 0; k < positions[s].size(); k++) {
-        const auto &w         = spectra[s].weights[k];
+        const auto &w         = spectra[s]->weights[k];
         const auto r          = response[positions[s][k]];
         const auto commutator = w.first - static_cast<double>(zeta) * w.second;
         retarded += commutator * r;

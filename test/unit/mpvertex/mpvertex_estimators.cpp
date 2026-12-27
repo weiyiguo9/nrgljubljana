@@ -381,11 +381,34 @@ TEST(Vertex, KeldyshComponents) {
       const auto &both     = spectra.bosonic();
       const auto it        = std::find_if(both.begin(), both.end(), [channel](const auto &item) { return item.first == std::pair{channel, std::size_t{2}}; });
       ASSERT_NE(it, both.end());
-      const auto value = keldysh_values({it->second}, {-0.4 * transfer_frequency(channel, legs)}, broadening)[0][0].value;
+      const auto value = keldysh_values({&it->second}, {-0.4 * transfer_frequency(channel, legs)}, broadening)[0][0].value;
       // Legs with k = 1, 2, 2, 2: the pair with leg 1 has k_ij = 2, the other pair k_kl = 1.
       expected += 0.5 * k1_correlator(channel).sign * value(1, 0);
     }
     EXPECT_LT(std::abs(wide.vertex[w][2][7](2, 1) - expected), 1e-13);
+  }
+}
+
+// Blocks of frequencies, with an incomplete last block, against single ones, and the number of threads.
+TEST(Threads, MatsubaraValues) {
+  const auto spectra = spectra_of({Solution(SmallSiam::generic_model(0.4, 0.05)).psf_file(required_psfs())});
+  std::vector<double> fermionic, bosonic;
+  for (int n = -700; n < 751; n++) {
+    fermionic.push_back((2 * n + 1) * std::numbers::pi * spectra.T());
+    bosonic.push_back(2 * n * std::numbers::pi * spectra.T());
+  }
+  SpectrumList correlators, contacts;
+  for (std::size_t kind = 0; kind < 4; kind++) correlators.push_back(&spectra.fermionic(0, kind, 0));
+  for (const auto &item : spectra.bosonic()) contacts.push_back(&item.second);
+  for (const auto &[list, omega] : {std::pair{&correlators, &fermionic}, std::pair{&contacts, &bosonic}}) {
+    const auto one = matsubara_values(*list, *omega, spectra.T(), 1), several = matsubara_values(*list, *omega, spectra.T(), 5);
+    for (std::size_t s = 0; s < list->size(); s++)
+      for (std::size_t i = 0; i < omega->size(); i++) {
+        EXPECT_EQ(one[s][i].value(0, 0), several[s][i].value(0, 0));
+        EXPECT_EQ(one[s][i].condition, several[s][i].condition);
+        const auto expected = (*omega)[i] == 0.0 ? static_value(*(*list)[s], spectra.T()) : evaluate_at(*(*list)[s], Complex(0.0, (*omega)[i]));
+        EXPECT_LT(std::abs(one[s][i].value(0, 0) - expected.value(0, 0)), 1e-13 * std::abs(expected.value(0, 0)) * expected.condition);
+      }
   }
 }
 

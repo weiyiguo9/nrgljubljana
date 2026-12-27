@@ -52,7 +52,7 @@ nrg-mpvertex --request FILE
 | `--keldysh-transfer L` | 0 | Comma-separated list of $\omega$ for the vertex, in units of the spacing |
 | `--channel NAME` | `t` | Parametrization of the vertex by $(\nu,\nu',\omega)$: `t`, `p` or `a` |
 | `--sum-rule-tolerance X` | `1e-6` | Largest accepted violation of the [sum rules](#checks-of-the-input) |
-| `-j N`, `--jobs N` | `OMP_NUM_THREADS`, or 1 | Number of threads for the broadening |
+| `-j N`, `--jobs N` | `OMP_NUM_THREADS`, or 1 | Number of threads. The results do not depend on it |
 
 `-v`, `-V` and `-h` are [common options](../README.md#options). Energies have the unit of the
 parameters of the model, the half-bandwidth.
