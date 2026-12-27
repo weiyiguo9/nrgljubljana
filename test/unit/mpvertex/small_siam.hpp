@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -107,6 +108,40 @@ class Solution {
 
   [[nodiscard]] Complex expectation_value(const std::string &name) const { return (op(name).diagonal().array() * rho_.cast<Complex>()).sum(); }
 
+  // The PSF of the given operators with exact poles, for any number of operators.
+  [[nodiscard]] PsfEntry psf_entry(const std::vector<std::string> &names) const {
+    PsfEntry entry;
+    entry.operators = names;
+    if (names.size() == 1) {
+      entry.weights = {expectation_value(names[0])};
+    } else {
+      std::vector<const Matrix *> factors;
+      for (const auto &name : names) factors.push_back(&op(name));
+      std::vector<double> path(names.size() - 1);
+      // Follows the matrix elements from the first state through the product, and back to the first state.
+      const auto extend = [&](const auto &self, const std::size_t position, const Eigen::Index first, const Eigen::Index state,
+                              const Complex weight) -> void {
+        const Matrix &factor = *factors[position];
+        if (position + 1 == factors.size()) {
+          const Complex w = weight * factor(state, first);
+          if (std::abs(w) <= 1e-19) return;
+          entry.energies.insert(entry.energies.end(), path.begin(), path.end());
+          entry.weights.push_back(w);
+          return;
+        }
+        for (Eigen::Index next = 0; next < factor.cols(); next++)
+          if (const Complex w = weight * factor(state, next); std::abs(w) > 1e-19) {
+            path[position] = energies_(next) - energies_(first);
+            self(self, position + 1, first, next, w);
+          }
+      };
+      for (Eigen::Index first = 0; first < energies_.size(); first++) extend(extend, 0, first, first, rho_(first));
+    }
+    for (const auto &w : entry.weights) entry.total_weight += w;
+    entry.clamped_weight.assign(entry.axes(), 0.0);
+    return entry;
+  }
+
   // PSFs of the given operators as a file with exact poles.
   [[nodiscard]] PsfFile psf_file(const std::vector<std::vector<std::string>> &request, const double z = 1.0) const {
     PsfFile psf;
@@ -122,22 +157,7 @@ class Solution {
       for (const auto &name : names)
         if (std::none_of(psf.operators.begin(), psf.operators.end(), [&name](const auto &known) { return known.name == name; }))
           psf.operators.push_back({name, 0, 0, name.starts_with("d") || name.starts_with("q")});
-      PsfEntry entry;
-      entry.operators = names;
-      if (names.size() == 1) {
-        entry.weights = {expectation_value(names[0])};
-      } else {
-        const Matrix &a = op(names.at(0)), &b = op(names.at(1));
-        for (Eigen::Index i = 0; i < a.rows(); i++)
-          for (Eigen::Index j = 0; j < a.cols(); j++)
-            if (const Complex w = rho_(i) * a(i, j) * b(j, i); std::abs(w) > 1e-19) {
-              entry.energies.push_back(energies_(j) - energies_(i));
-              entry.weights.push_back(w);
-            }
-      }
-      for (const auto &w : entry.weights) entry.total_weight += w;
-      entry.clamped_weight.assign(entry.axes(), 0.0);
-      psf.entries.push_back(entry);
+      psf.entries.push_back(psf_entry(names));
     }
     return psf;
   }
@@ -160,8 +180,54 @@ class Solution {
   Eigen::ArrayXd rho_;
 };
 
-// Bins the exact poles of a file with entries of at most two operators.
-inline PsfFile binned(PsfFile psf, const LogGrid &grid, const double zero_tol = 1e-12) {
+// How the energies of PSFs with four operators are assigned to the grid.
+enum class Binning {
+  independent, // each axis on its own
+  sum          // eps_1 and eps_2 - eps_1 are binned, and the sum of the two grid points is divided between grid points again, as in the
+               // sector KKDK of the solver, Eq. (71b) of arXiv:2101.00708
+};
+
+template <std::size_t Axes> void bin_entry(PsfEntry &entry, const LogGrid &grid, const double zero_tol, const Binning binning) {
+  SparseHistogram<Axes, Complex> histogram(grid);
+  for (std::size_t i = 0; i < entry.peaks(); i++) {
+    Energies<Axes> energies;
+    std::copy_n(entry.energies.begin() + static_cast<std::ptrdiff_t>(Axes * i), Axes, energies.begin());
+    if constexpr (Axes == 3)
+      if (binning == Binning::sum) {
+        const auto first = grid.locate(energies[0], zero_tol), difference = grid.locate(energies[1] - energies[0], zero_tol);
+        for (const auto &a : first)
+          for (const auto &b : difference)
+            histogram.add({grid.energy(a.bin), grid.energy(a.bin) + grid.energy(b.bin), energies[2]}, entry.weights[i] * a.fraction * b.fraction,
+                          zero_tol);
+        continue;
+      }
+    histogram.add(energies, entry.weights[i], zero_tol);
+  }
+  entry.clamped_weight.assign(Axes, histogram.clamped_weight());
+  entry.weights.clear();
+  entry.energies.clear();
+  for (const auto &[index, w] : histogram.sorted_bins()) {
+    for (const int b : index) {
+      entry.bins.push_back(b);
+      entry.energies.push_back(grid.energy(b));
+    }
+    entry.weights.push_back(w);
+  }
+}
+
+// Bins the exact poles of an entry.
+inline PsfEntry binned(PsfEntry entry, const LogGrid &grid, const double zero_tol = 1e-12, const Binning binning = Binning::independent) {
+  switch (entry.axes()) {
+    case 0: break;
+    case 1: bin_entry<1>(entry, grid, zero_tol, binning); break;
+    case 2: bin_entry<2>(entry, grid, zero_tol, binning); break;
+    default: bin_entry<3>(entry, grid, zero_tol, binning);
+  }
+  return entry;
+}
+
+// Bins the exact poles of a file.
+inline PsfFile binned(PsfFile psf, const LogGrid &grid, const double zero_tol = 1e-12, const Binning binning = Binning::independent) {
   psf.binned   = true;
   psf.n_dec    = grid.n_dec();
   psf.M        = grid.M();
@@ -169,18 +235,7 @@ inline PsfFile binned(PsfFile psf, const LogGrid &grid, const double zero_tol = 
   psf.eps_max  = grid.energy(grid.M());
   psf.zero_tol = zero_tol;
   for (int b = -grid.M(); b <= grid.M(); b++) psf.grid_points.push_back(grid.energy(b));
-  for (auto &entry : psf.entries) {
-    if (entry.axes() == 0) continue;
-    SparseHistogram<1, Complex> histogram(grid);
-    for (std::size_t i = 0; i < entry.peaks(); i++) histogram.add({entry.energies[i]}, entry.weights[i], zero_tol);
-    entry.clamped_weight = {histogram.clamped_weight()};
-    entry.weights.clear();
-    for (const auto &[index, w] : histogram.sorted_bins()) {
-      entry.bins.push_back(index[0]);
-      entry.weights.push_back(w);
-    }
-  }
-  set_energies_from_bins(psf);
+  for (auto &entry : psf.entries) entry = binned(std::move(entry), grid, zero_tol, binning);
   return psf;
 }
 

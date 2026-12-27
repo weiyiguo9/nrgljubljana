@@ -248,7 +248,8 @@ In the Keldysh formalism both refer to the retarded functions, with `per-z` to t
 ## Tests
 
 `mpvertex_estimators` and `mpvertex_keldysh` (in `test/unit/mpvertex/`) compare the results with exact diagonalization of small Anderson models, among them
-the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
+the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_multipoint` does it for the
+Matsubara correlators of three and four operators. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
 
 `mpnrg_three_stages` (`test/mpnrg/check_three_stages.py`) runs `nrg` for two $z$ with the request of the program and evaluates the two files.
 With `TEST_SCIENTIFIC=ON`, `scientific_mpnrg_vertex_*` compare $G$ on Matsubara frequencies with the FDM function of `nrg`, and test
