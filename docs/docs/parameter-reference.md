@@ -536,6 +536,20 @@ The output times are $t=0$ and a logarithmic mesh from `tdnrg_tmin` to `tdnrg_tm
 `tdnrg_tmin`, only $t=0$ and `tdnrg_tmin` are written. The temperature of $O(t)$, of the work distribution and of
 $A(\omega,t)$ is that of the [initial run](tdnrg.md#running-a-quench).
 
+### Multipoint NRG
+
+Two runs with the same `data`; see [the procedure and the conventions](mpnrg.md). The calculation of partial spectral
+functions itself is not implemented yet.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `mpnrg` | string | empty | `snapshot`: calculate the full density matrix at `T`, as for FDM spectra, and keep all files needed by the second run. `psf`: perform no NRG sweep, but read and check the snapshot. Empty or `off`: no multipoint calculation. |
+| `mpnrg_snapshot` | string | empty | `mpnrg=psf` only, and required there: the checkpoint directory of the `mpnrg=snapshot` run. |
+
+Both modes need `symtype=QSZ` and `T`, and exclude `tdnrg`, `floquet`, `substeps`, `project`, `lastalloverride=true` and `diagratio` below 1. The
+`mpnrg=snapshot` run needs `nrg --checkpoint-dir DIR` with `resume=true`. It ignores `removefiles`, and performs the second sweep only
+if spectra, `fdmexpv`, `h5raw` or a hook need it.
+
 ### Square-Root FDM
 
 For transitions from a discarded state to the kept space, conventional

@@ -29,6 +29,7 @@ ctest --test-dir build -N -L '^scientific$'
 | `scientific` | Independent exact solutions; needs `TEST_SCIENTIFIC=ON` |
 | `autosym`, `autosym-chain` | Local models checked against occupation-space spectra; parts of `scientific` |
 | `tdnrg` | Time-dependent NRG |
+| `mpnrg` | Multipoint NRG |
 | `adaptive-broadening` | Adaptive broadening |
 | `matrix-discretization` | Matrix-valued Wilson chains |
 | `chain-qualification` | [Accuracy of the chain coefficients](#scalar-mapping-qualification) |

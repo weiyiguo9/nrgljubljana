@@ -199,6 +199,10 @@ set_tests_properties(tdnrg_avg PROPERTIES TIMEOUT 120 LABELS tdnrg SKIP_RETURN_C
 add_test(NAME tdnrg_driver COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/tdnrg/check_quench_driver.py ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/tdnrg_driver)
 set_tests_properties(tdnrg_driver PROPERTIES TIMEOUT 900 LABELS tdnrg SKIP_RETURN_CODE 77 ENVIRONMENT "${TEST_BUILD_ENV}")
+# Multipoint NRG (docs/docs/mpnrg.md): snapshot run and the run that reads it.
+add_test(NAME mpnrg_two_stage COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/mpnrg/check_snapshot.py $<TARGET_FILE:nrg> $<TARGET_FILE:nrginit++> ${CMAKE_CURRENT_BINARY_DIR}/mpnrg_two_stage)
+set_tests_properties(mpnrg_two_stage PROPERTIES TIMEOUT 300 LABELS mpnrg ENVIRONMENT "${TEST_BUILD_ENV}")
 
 add_subdirectory(c++)
 add_subdirectory(nrginit++)

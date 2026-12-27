@@ -84,6 +84,8 @@ launcher it is the status that the launcher returns, also nonzero.
 | `... requires the temperature: set T in the [param] section` | The method named in the message calculates quantities at the temperature `T`, which has no default value. | Set `T`, and check that the [chain length](parameter-reference.md#temperature-and-chain-length) corresponds to it. |
 | `accumulation=... requires linstep>0` | Without linear bins below `accumulation` the weight of bound states would be assigned to wrong energies. | Set `linstep` to the [required resolution](parameter-reference.md#accumulation-and-linear-mesh). |
 | `floquet=true does not support fdm, ...` | The full density matrix has [no meaning in a Floquet calculation](floquet-formalism.md#spectral-algorithms-in-floquet-mode). | Use `cfs` or `dmnrg`, and `customfloquet` for averages. |
+| `mpnrg=... requires symtype=QSZ`, `mpnrg=... does not support ...` | [Multipoint NRG](mpnrg.md#limits) is not available for this symmetry type or together with the named setting. | Change `symtype`, or remove the setting. |
+| `Unknown mpnrg=...`, `mpnrg=psf requires mpnrg_snapshot`, `mpnrg_snapshot requires mpnrg=psf` | The two parameters do not describe one of the [two runs](parameter-reference.md#multipoint-nrg). | Correct them. |
 | `The calculation has ... iterations, the maximum is 999.` | The chain is too long. With `substeps=true` the number of iterations is `Nmax` times the number of channels. | Shorten the chain. |
 
 ### `data` does not agree with `param`
@@ -112,3 +114,8 @@ launcher it is the status that the launcher returns, also nonzero.
 | `Checkpoint ... is incompatible with the current calculation` | `param` or `data` was changed after the checkpoint was written. Comments and output options count as changes. | Restore the original file, or use a new directory. |
 | `resume=true requires an exact persistent workdir` | The option `--checkpoint-dir DIR` is missing. | Add it, or remove `resume=true`. |
 | `An exact persistent workdir requires resume=true` | `--checkpoint-dir` is given, but `param` does not contain `resume=true`. | Add `resume=true`. |
+| `mpnrg=snapshot requires a persistent checkpoint directory` | The files would be lost at the end of the run. | Add `resume=true` and start `nrg --checkpoint-dir DIR`. |
+| `Can't open .../mpnrg_manifest: ... is not a complete snapshot` | `mpnrg_snapshot` is a wrong path, or the `mpnrg=snapshot` run did not finish. | Correct the path, or repeat that run. |
+| `The snapshot in ... was calculated from a different data file` (or `chain_file`), `... is [...] in the snapshot in ... and [...] in this run` | The [two runs](mpnrg.md#running-the-two-stages) must have the same `data` and the same parameters of the model and the truncation. | Copy `data` and the parameters from the `mpnrg=snapshot` run. |
+| `Checkpoint ... belongs to a different calculation than the other files in ...` | Files from two calculations are in one directory. | Repeat the `mpnrg=snapshot` run (or `tdnrg=initial`) in a new directory. |
+| `Inconsistent snapshot`, `Truncated ...`, `Malformed ...`, `Unsupported snapshot version` (`mpnrg_manifest`) | The files were changed, or written by another release. | Repeat the `mpnrg=snapshot` run in a new directory. |

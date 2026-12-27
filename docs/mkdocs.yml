@@ -33,6 +33,8 @@ nav:
   - Time-dependent NRG:
     - Formalism and conventions: tdnrg.md
     - "Work and echo: examples and checks": tdnrg-work.md
+  - Multipoint NRG:
+    - Snapshot and conventions: mpnrg.md
   - Reference:
     - Runtime parameters: parameter-reference.md
     - Initializer parameters: initializer-parameters.md

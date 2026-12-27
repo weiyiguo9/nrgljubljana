@@ -74,9 +74,9 @@ inline std::uint64_t checkpoint_file_fingerprint(const std::string &filename) {
   return fingerprint;
 }
 
-// Checkpoint directory written by another calculation, read by TDNRG (the run with the initial Hamiltonian). Its files
-// are not tied to the fingerprints of the current run; instead all files must come from one calculation, identified
-// by the fingerprints of the first file read.
+// Checkpoint directory written by another calculation, read by TDNRG (the run with the initial Hamiltonian) and by
+// multipoint NRG (the mpnrg=snapshot run). Its files are not tied to the fingerprints of the current run; instead all
+// files must come from one calculation, identified by the fingerprints of the first file read.
 struct ForeignCheckpoint {
   std::string dir;
   std::uint64_t param_fingerprint = 0;
@@ -99,7 +99,7 @@ enum class RUNTYPE { NRG, DMNRG }; // First or second sweep? Used in class Step.
 inline const auto fn_rho {"rho"s};
 inline const auto fn_rhoGS {"rhogs"s}; // unperturbed ground-state density matrix for a local TDNRG preparation
 inline const auto fn_rhoFDM {"rhofdm"s};
-inline const auto fn_rhoDD {"rhodd"s}; // discarded-state weights of the full density matrix, written by tdnrg=initial
+inline const auto fn_rhoDD {"rhodd"s}; // discarded-state weights of the full density matrix, written by tdnrg=initial and mpnrg=snapshot
 #ifdef NDEBUG
 inline const auto default_checkrho {"false"s};
 #else
@@ -401,6 +401,11 @@ class Params {
   // dependence, tdnrg_spec_bins per decade on both axes; written to tdnrg_spec_<name>.bin.
   param<std::string> tdnrg_spec{"tdnrg_spec", "TDNRG spectral functions after the quench (correlators of doublet operators)", "", all}; // N
   param<size_t> tdnrg_spec_bins{"tdnrg_spec_bins", "TDNRG spectral-function bins per decade", "100", all}; // N
+
+  // Multipoint NRG (docs/docs/mpnrg.md). The mpnrg=snapshot run keeps the unitaries and the full density matrices in its
+  // checkpoint directory; the mpnrg=psf run performs no NRG sweep and reads them from mpnrg_snapshot.
+  param<std::string> mpnrg{"mpnrg", "Role in a multipoint NRG calculation: off, snapshot or psf", "", all}; // N
+  param<std::string> mpnrg_snapshot{"mpnrg_snapshot", "Checkpoint directory of the mpnrg=snapshot run", "", all}; // N
 
   // Estimate of the truncation error of the shell thermodynamics, written to td_truncation.dat.
   param<bool> td_truncation{"td_truncation", "Estimate the truncation error of the thermodynamics (td)", "false", all}; // N
@@ -731,7 +736,9 @@ class Params {
 
   bool cfs_flags() const noexcept { return cfs || cfsgt || cfsls; }
   bool parity_projection() const noexcept { return project != "" && project != "trivial"; }
-  bool fdm_flags() const noexcept { return fdm || fdmgt || fdmls || fdmmats || fdmexpv; }
+  // The calculation needs the full density matrix on the complete basis of all shells. mpnrg=snapshot is included here, so
+  // that it turns on the entire FDM workflow without any FDM spectrum.
+  bool fdm_flags() const noexcept { return fdm || fdmgt || fdmls || fdmmats || fdmexpv || mpnrg_snapshot_run(); }
   bool dmnrg_flags() const noexcept { return dmnrg || dmnrgmats; }
   bool cfs_or_fdm_flags() const noexcept { return cfs_flags() || fdm_flags(); }
   bool dm_flags() const noexcept { return cfs_flags() || fdm_flags() || dmnrg_flags(); }
@@ -740,6 +747,7 @@ class Params {
     for (const auto *flag : {&finite, &finitemats, &dmnrg, &dmnrgmats, &cfs, &cfsgt, &cfsls, &fdm, &fdmgt, &fdmls, &fdmmats, &fdmexpv})
       if (*flag) return flag->getkeyword() + "=true";
     if (tdnrg_initial_run()) return "tdnrg=initial";
+    if (mpnrg_run()) return "mpnrg=" + mpnrg.value();
     if (tdnrg_local_thermal()) return "tdnrg_state=thermal";
     return "";
   }
@@ -751,6 +759,9 @@ class Params {
   [[nodiscard]] bool tdnrg_local_run() const noexcept { return tdnrg.value() == "local"; }
   [[nodiscard]] bool tdnrg_local_thermal() const noexcept { return tdnrg_local_run() && tdnrg_state == "thermal"; }
   [[nodiscard]] bool tdnrg_measure() const noexcept { return tdnrg_final_run() || tdnrg_local_run(); }
+  [[nodiscard]] bool mpnrg_snapshot_run() const noexcept { return mpnrg.value() == "snapshot"; }
+  [[nodiscard]] bool mpnrg_psf_run() const noexcept { return mpnrg.value() == "psf"; }
+  [[nodiscard]] bool mpnrg_run() const noexcept { return mpnrg_snapshot_run() || mpnrg_psf_run(); }
   // Unitary checkpoints are written for the DM-NRG sweep, for resumable runs and for the discarded weight.
   bool store_unitaries() const noexcept { return dm || resume || discarded_weight_sweep(); }
   // The backward sweep of the discarded weight also provides the entanglement spectra.
@@ -872,9 +883,32 @@ class Params {
     return id;
   }
 
-  [[nodiscard]] bool remove_consumed_files() const noexcept { return removefiles && !resume && !tdnrg_initial_run(); }
+  [[nodiscard]] bool remove_consumed_files() const noexcept { return removefiles && !resume && !tdnrg_initial_run() && !mpnrg_snapshot_run(); }
+
+  // Called first in validate(), so that a setting which mpnrg does not support is reported as such.
+  void validate_mpnrg() const {
+    if (!mpnrg_run() && mpnrg != "" && mpnrg != "off")
+      throw std::invalid_argument(fmt::format("Unknown mpnrg={}; expected off, snapshot or psf.", mpnrg.value()));
+    if (mpnrg_psf_run() && mpnrg_snapshot.value().empty())
+      throw std::invalid_argument("mpnrg=psf requires mpnrg_snapshot, the checkpoint directory of the mpnrg=snapshot run.");
+    if (!mpnrg_psf_run() && !mpnrg_snapshot.value().empty())
+      throw std::invalid_argument("mpnrg_snapshot requires mpnrg=psf.");
+    if (!mpnrg_run()) return;
+    const auto reject = [this](const bool unsupported, const std::string_view setting) {
+      if (unsupported) throw std::invalid_argument(fmt::format("mpnrg={} does not support {}.", mpnrg.value(), setting));
+    };
+    if (symtype != "QSZ")
+      throw std::invalid_argument(fmt::format("mpnrg={} requires symtype=QSZ, got symtype={}.", mpnrg.value(), symtype.value()));
+    reject(!tdnrg.value().empty(), "tdnrg");
+    reject(floquet, "floquet=true");
+    reject(substeps, "substeps=true");
+    reject(parity_projection(), "project");
+    reject(lastalloverride, "lastalloverride=true");
+    reject((diag == "dsyevr" || diag == "zheevr") && diagratio != 1.0, "partial diagonalization (diagratio<1)");
+  }
 
   void validate() {
+    validate_mpnrg();
     if (adaptive_broadening) {
       if (savebins.supplied() && !savebins)
         throw std::invalid_argument("adaptive_broadening=true requires savebins=true; omit savebins to use the adaptive default.");
@@ -1051,7 +1085,7 @@ class Params {
   // The states with excitation energies of the order of T must be present in the last shell for the algorithms that use
   // a single shell, and in any of the shells for the full density matrix.
   void warn_chain_length() const {
-    if (!(spectra_requested() && spectral_algorithm_selected()) && !fdmexpv) return;
+    if (!(spectra_requested() && spectral_algorithm_selected()) && !fdmexpv && !mpnrg_snapshot_run()) return;
     const double ratio = last_step_scale() / T;
     if (ratio > 5.0)
       std::cout << fmt::format("WARNING: the chain is too short for T={}: the scale of the last shell is {:.3g} T. "

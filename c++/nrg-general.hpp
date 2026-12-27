@@ -91,6 +91,7 @@
 #include "impurity_entanglement.hpp"
 #include "mk_sym.hpp"
 #include "numerics.hpp"
+#include "mpnrg/snapshot.hpp"
 
 namespace NRG {
 
@@ -166,10 +167,34 @@ private:
     rhoFDM.save(step.lastndx(), P, fn_rhoFDM);
     calc_fulldensitymatrix(step, rhoFDM, store, store_all, stats, *Sym, mt, P);
     if (P.tdnrg_initial_run()) export_tdnrg_initial_state();
+    if (P.mpnrg_snapshot_run()) export_mpnrg_snapshot();
   }
 
-  // For a later tdnrg=final run: the discarded-state weights of the full density matrix for every shell but the last
-  // (the last is rhoFDM itself), and the seed eigenvectors. Unitaries and rhoFDM stay in the checkpoint directory.
+  // The discarded-state weights of the full density matrix for every shell but the last (the last is rhoFDM itself).
+  void save_discarded_weights() {
+    for (size_t N = P.first_iteration(); N + 1 < P.Nmax; N++)
+      init_rho_FDM(N, store, stats, Sym->multfnc(), P.T, P.checkrho).save(N, P, fn_rhoDD);
+  }
+
+  // For later mpnrg=psf runs. The unitaries and rhoFDM stay in the checkpoint directory. The manifest is written last: it
+  // marks a complete snapshot.
+  void export_mpnrg_snapshot() {
+    save_discarded_weights();
+    mpnrg::make_manifest(P, stats).save(P.workdir->get());
+  }
+  void prepare_mpnrg_snapshot() const {
+    if (!P.workdir->persistent())
+      throw std::invalid_argument("mpnrg=snapshot requires a persistent checkpoint directory (nrg --checkpoint-dir DIR, with resume=true).");
+    mpnrg::SnapshotManifest::remove(P.workdir->get()); // a repeated run replaces the snapshot
+  }
+
+  // The DM-NRG sweep of an mpnrg=snapshot run only measures: it is skipped if nothing requests its results.
+  [[nodiscard]] bool need_dm_phase() const {
+    return !P.mpnrg_snapshot_run() || P.spectra_requested() || P.fdmexpv || P.h5raw || hooks;
+  }
+
+  // For a later tdnrg=final run: the discarded-state weights and the seed eigenvectors. Unitaries and rhoFDM stay in the
+  // checkpoint directory.
   static auto check_tdnrg_seed_vectors() {
     const auto fingerprint = checkpoint_file_fingerprint("data");
     if (read_seed_vectors<S>("seed.vec").data != fingerprint)
@@ -177,8 +202,7 @@ private:
     return fingerprint;
   }
   void export_tdnrg_initial_state() {
-    for (size_t N = P.first_iteration(); N + 1 < P.Nmax; N++)
-      init_rho_FDM(N, store, stats, Sym->multfnc(), P.T, P.checkrho).save(N, P, fn_rhoDD);
+    save_discarded_weights();
     const auto fingerprint = check_tdnrg_seed_vectors();
     std::filesystem::copy_file("seed.vec", P.workdir->get() + "/seed.vec", std::filesystem::copy_options::overwrite_existing);
     write_tdnrg_scales(P.workdir->get() + "/" + fn_tdnrg_scales, P, stats, fingerprint);
@@ -255,6 +279,21 @@ private:
     return diag;
   }
 
+  void run_sweeps(Operators<S> &operators_seed, const Coef<S> &coef_seed, const DiagInfo<S> &diag_seed) {
+    auto diag = run_phase(RUNTYPE::NRG, operators_seed, coef_seed, diag_seed);
+    operators_seed.impurity.clear(); // only the forward sweep needs the private projectors
+    if (P.discarded_weight_sweep()) calc_discarded_weight<S>(store_all, *Sym, mt, P);
+    if (P.dm) {
+      if (P.need_rho()) prepare_rho(diag);
+      if (P.tdnrg_local_run() && P.tdnrg_state == "ground") prepare_ground_state(diag);
+      if (P.need_rhoFDM()) prepare_rhoFDM();
+      if (need_dm_phase())
+        run_dm_phase(operators_seed, coef_seed, diag_seed);
+      else
+        stats.td_fdm.close(); // otherwise closed at the end of the DM-NRG sweep
+    }
+  }
+
 public:
   NRG_calculation(std::unique_ptr<Workdir> workdir, std::shared_ptr<DiagEngine<S>> _eng, const bool embedded, const Hooks<S> *hooks_ = nullptr) :
     P("param", "param", std::move(workdir), embedded), eng(_eng), input(P, "data"), Sym(input.Sym),
@@ -266,6 +305,8 @@ public:
     if (P.tdnrg_initial_run() && !P.workdir->persistent())
       throw std::invalid_argument("tdnrg=initial requires a persistent checkpoint directory (nrg --checkpoint-dir DIR).");
     if (P.tdnrg_initial_run() || P.tdnrg_final_run()) check_tdnrg_seed_vectors(); // fail before the NRG sweep
+    if (P.mpnrg_snapshot_run()) prepare_mpnrg_snapshot();
+    if (P.mpnrg_psf_run() && hooks) throw std::invalid_argument("mpnrg=psf performs no NRG sweep and does not support hooks.");
     auto operators_seed = std::move(input.operators);
     auto diag_seed = std::move(input.diag);
     auto coef_seed = std::move(input.coef);
@@ -277,15 +318,10 @@ public:
     warn_application_openmp_request(P.diag_mode, P.diagth, std::cout, P.taskth);
     select_diag_engine();
 
-    auto diag = run_phase(RUNTYPE::NRG, operators_seed, coef_seed, diag_seed);
-    operators_seed.impurity.clear(); // only the forward sweep needs the private projectors
-    if (P.discarded_weight_sweep()) calc_discarded_weight<S>(store_all, *Sym, mt, P);
-    if (P.dm) {
-      if (P.need_rho()) prepare_rho(diag);
-      if (P.tdnrg_local_run() && P.tdnrg_state == "ground") prepare_ground_state(diag);
-      if (P.need_rhoFDM()) prepare_rhoFDM();
-      run_dm_phase(operators_seed, coef_seed, diag_seed);
-    }
+    if (P.mpnrg_psf_run())
+      mpnrg::run_psf(P, *Sym, diag_seed, operators_seed); // reads the snapshot instead of the NRG and DM-NRG sweeps
+    else
+      run_sweeps(operators_seed, coef_seed, diag_seed);
 
     if (hooks && hooks->finish) hooks->finish();
     if (P.done) {
