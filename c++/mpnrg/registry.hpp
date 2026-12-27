@@ -15,6 +15,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -80,12 +81,41 @@ template<scalar S>
   return max_abs(graded_commutator(commutator_with_energy(d_up, diag), d_down) - contact);
 }
 
-// Build all operators from the creation operator of the impurity level in the seed, the doublet A_d in 'data'. 'diag' is the seed
-// eigensystem. U is in the units of the parameters of the model (half-bandwidth), i.e. of Eigen::values.abs().
+// Largest absolute energy of the seed, at least 1: the unit of the rounding errors of commutators with the Hamiltonian.
+template<scalar S> [[nodiscard]] double seed_energy_scale(const DiagInfo<S> &diag) {
+  double scale = 1.0;
+  for (const auto &eig : diag.eigs())
+    for (const auto i : range0(eig.values.size())) scale = std::max(scale, std::abs(eig.values.abs(i)));
+  return scale;
+}
+
+// The value of U for which {[d_up, H], d_down} = U d_down d_up holds best (least squares), see check_interaction(). The seed
+// itself thus determines U; whether H_int has the form U n_up n_down at all is tested by the residual of the identity. U is
+// rounded to 12 digits, which removes the rounding errors: seeds that differ only in the bath, e.g. in z, give the same U.
 template<scalar S>
-[[nodiscard]] AndersonOperators<S> make_anderson_operators(const MatrixElements<S> &A_d, const DiagInfo<S> &diag, const double U,
+[[nodiscard]] double interaction_from_seed(const DiagInfo<S> &diag, const TransferOperator<S> &d_up, const TransferOperator<S> &d_down,
+                                           const double tolerance = seed_tolerance) {
+  const auto anticommutator = graded_commutator(commutator_with_energy(d_up, diag), d_down);
+  const auto pair = product(d_down, d_up);
+  double overlap = 0, norm = 0;
+  for (const auto &[sectors, matrix] : pair.blocks()) {
+    norm += matrix.squaredNorm();
+    if (const auto *x = anticommutator.find(sectors.second)) overlap += std::real(matrix.conjugate().cwiseProduct(*x).sum());
+  }
+  if (!(norm > 0)) throw std::invalid_argument("mpnrg: d_down d_up vanishes in the seed.");
+  const auto U = overlap / norm;
+  if (std::abs(U) <= tolerance * seed_energy_scale(diag)) return 0.0; // without interaction only rounding errors remain
+  return std::stod(fmt::format("{:.12g}", U));
+}
+
+// Build all operators from the creation operator of the impurity level in the seed, the doublet A_d in 'data'. 'diag' is the seed
+// eigensystem. U is in the units of the parameters of the model (half-bandwidth), i.e. of Eigen::values.abs(). Without U it is
+// determined from the seed.
+template<scalar S>
+[[nodiscard]] AndersonOperators<S> make_anderson_operators(const MatrixElements<S> &A_d, const DiagInfo<S> &diag,
+                                                           const std::optional<double> given_U = std::nullopt,
                                                            const double tolerance = seed_tolerance) {
-  if (!std::isfinite(U)) throw std::invalid_argument("mpnrg: U is not finite.");
+  if (given_U && !std::isfinite(*given_U)) throw std::invalid_argument("mpnrg: U is not finite.");
   // The impurity and chain sites of the seed have 4 states each.
   std::size_t states = 0;
   for (const auto &[I, eig] : diag) {
@@ -103,7 +133,6 @@ template<scalar S>
   for (const auto &component : components | ranges::views::values) check_basis(component, shell_dims(diag), &SectorDims::all);
 
   AndersonOperators<S> result;
-  result.U = U;
   auto &ops = result.operators;
   for (const auto spin : both_spins) {
     auto &creation = components.at(spin == Spin::up ? create_up : create_down);
@@ -115,6 +144,9 @@ template<scalar S>
     throw std::invalid_argument(fmt::format("mpnrg: A_d violates the canonical anticommutation relations by {}. The seed basis is incomplete or the "
                                             "normalization of A_d is wrong.", result.car_residual));
 
+  const Leg up{Spin::up, false}, down{Spin::down, false};
+  const auto U = given_U ? *given_U : interaction_from_seed(diag, result.d(up), result.d(down), tolerance);
+  result.U = U;
   for (const auto spin : both_spins) ops[n_id(spin)] = product(result.d({spin, true}), result.d({spin, false}));
   for (const auto spin : both_spins) {
     auto q = S(U) * product(result.n(spin == Spin::up ? Spin::down : Spin::up), result.d({spin, false}));
@@ -129,20 +161,18 @@ template<scalar S>
       ops[contact_id(a, b)] = std::move(contact);
     }
 
-  const Leg up{Spin::up, false}, down{Spin::down, false};
   result.interaction_residual = check_interaction(diag, result.d(up), result.d(down), result.contact(up, down));
-  double scale = std::max(1.0, std::abs(U));
-  for (const auto &eig : diag.eigs())
-    for (const auto i : eig.all()) scale = std::max(scale, std::abs(eig.values.abs(i)));
+  const double scale = std::max(seed_energy_scale(diag), std::abs(U));
   if (!(result.interaction_residual <= tolerance * scale))
-    throw std::invalid_argument(fmt::format("mpnrg: the energies of the seed are not consistent with {} for U={} (deviation {}).",
+    throw std::invalid_argument(fmt::format("mpnrg: the energies of the seed are not consistent with {} for U={} (deviation {}). The "
+                                            "impurity must have a single orbital without other interactions.",
                                             AndersonOperators<S>::interaction, U, result.interaction_residual));
   return result;
 }
 
 template<scalar S>
-[[nodiscard]] AndersonOperators<S> make_anderson_operators(const Operators<S> &seed, const DiagInfo<S> &diag, const double U,
-                                                           const double tolerance = seed_tolerance) {
+[[nodiscard]] AndersonOperators<S> make_anderson_operators(const Operators<S> &seed, const DiagInfo<S> &diag,
+                                                           const std::optional<double> U = std::nullopt, const double tolerance = seed_tolerance) {
   const auto it = seed.opd.find("A_d");
   if (it == seed.opd.end()) throw std::invalid_argument("mpnrg: the doublet A_d is missing in data. Add A_d to ops and generate data again.");
   return make_anderson_operators(it->second, diag, U, tolerance);

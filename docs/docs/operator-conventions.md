@@ -19,6 +19,23 @@ The operator and the parameter for the same spin susceptibility depend on the sy
 Example: `specchit` for an Anderson impurity at $T=0.35$ gives $T\chi=0.1538$ for `sigma_d-sigma_d` in `QS` and for `SZd-SZd` in `QSZ` and `U1`, and 0.3076 for
 `SPd-SPd`. The spectra of `spect` have the prefix `spin`, those of `specs` the prefix `corr`.
 
+## Operators of multipoint NRG
+
+Runs with [`mpnrg=psf`](mpnrg.md#request) build the following operators from the components $d^\dagger_\sigma$ of `A_d`. The interaction is
+$H_{\rm int}=Un_\uparrow n_\downarrow$. The form $U(n_\uparrow-\tfrac12)(n_\downarrow-\tfrac12)$ would move one-body terms into $H_{\rm int}$ and give
+other operators $q$. With $\bar\sigma$ the spin opposite to $\sigma$:
+
+| Name | Operator |
+| --- | --- |
+| `q_up`, `q_down` | $q_\sigma=[d_\sigma,H_{\rm int}]=Un_{\bar\sigma}d_\sigma$ |
+| `qdag_up`, `qdag_down` | $q^\dagger_\sigma=[H_{\rm int},d^\dagger_\sigma]$ |
+| `contact:q_up,ddag_up` | $\lbrace q_\sigma,d^\dagger_\sigma\rbrace=Un_{\bar\sigma}$ |
+| `contact:q_up,ddag_down` | $\lbrace q_\sigma,d^\dagger_{\bar\sigma}\rbrace=-Ud^\dagger_{\bar\sigma}d_\sigma$ |
+| `contact:q_up,d_down` | $\lbrace q_\sigma,d_{\bar\sigma}\rbrace=Ud_{\bar\sigma}d_\sigma$ |
+| `contact:q_up,d_up` | $\lbrace q_\sigma,d_\sigma\rbrace=0$ |
+
+The adjoint of a contact has the adjoints of both operators in its name: that of `contact:q_up,d_down` is `contact:qdag_up,ddag_down`.
+
 ## Multiplicity factors of the responses
 
 With total spin symmetry, `spect` and `specchit` of a triplet declared with `mtTripletOp` give the response of one Cartesian component, e.g. $\chi_{zz}$,

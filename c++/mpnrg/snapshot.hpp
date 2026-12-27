@@ -9,6 +9,7 @@
 #ifndef _mpnrg_snapshot_hpp_
 #define _mpnrg_snapshot_hpp_
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -295,13 +296,13 @@ void check_shell(const ShellData<S> &shell, const double later, const Symmetry<S
   }
 }
 
-// One step of the backward sweep, from both density matrices of 'shell' to that of the kept states of the previous shell:
+// One step of the backward sweep, from both density matrices of 'shell' to that of the states from which it is built (the kept
+// states of the previous shell, or the seed), whose numbers are given by 'previous':
 //   rho(N-1)_A = sum_{I, i: ancestor(I,i)=A} mult(I)/mult(A) U_I(i)^dagger [rho(N) + weights(N)]_I U_I(i).
-// It connects the orientation and the order of the blocks U, the ancestors and the density matrices.
 template<scalar S>
-void check_reduction(const ShellData<S> &shell, const DensMatElements<S> &previous, const Symmetry<S> &Sym) {
+[[nodiscard]] DensMatElements<S> reduced_density_matrix(const ShellData<S> &shell, const DiagInfo<S> &previous, const Symmetry<S> &Sym) {
   DensMatElements<S> reduced;
-  for (const auto &[A, m] : previous) reduced[A] = Matrix_traits<S>::Zero(m.rows(), m.cols());
+  for (const auto &[A, eig] : previous) reduced[A] = Matrix_traits<S>::Zero(eig.getnrkept(), eig.getnrkept());
   for (const auto &[I, eig] : shell.diag) {
     const auto &layout = shell.substruct.at(I);
     const auto &rho = shell.rho.at(I);
@@ -317,6 +318,14 @@ void check_reduction(const ShellData<S> &shell, const DensMatElements<S> &previo
       reduced.at(A).noalias() += (double(Sym.mult(I)) / double(Sym.mult(A))) * (U.adjoint() * rhoU);
     }
   }
+  return reduced;
+}
+
+// Compares the density matrix of the kept states of the previous shell with the reduction of 'shell'. This connects the
+// orientation and the order of the blocks U, the ancestors and the density matrices.
+template<scalar S>
+void check_reduction(const ShellData<S> &shell, const DensMatElements<S> &previous, const DiagInfo<S> &basis, const Symmetry<S> &Sym) {
+  const auto reduced = reduced_density_matrix(shell, basis, Sym);
   for (const auto &[A, m] : previous) {
     const auto difference = (m - reduced.at(A)).norm();
     if (!(difference <= 1e-10 * m.norm() + 1e-14))
@@ -334,11 +343,24 @@ template<scalar S> class Snapshot {
   const Symmetry<S> &Sym;
   std::string dir;
   SnapshotManifest manifest_;
+  DensMatElements<S> seed_density_;
+  double max_transition_ = 0;
   std::vector<DiagInfo<S>> kept_; // seed, then the kept states of each shell; without eigenvectors
 
   [[nodiscard]] size_t index(const size_t N) const {
     if (N < first() || N > last()) throw std::out_of_range(fmt::format("Snapshot: shell {} is outside {} to {}", N, first(), last()));
     return N - first();
+  }
+
+  // Largest excitation energy between two states of a shell of which at least one is discarded.
+  static double max_transition(const DiagInfo<S> &diag) {
+    double highest = 0;
+    bool discarded = false;
+    for (const auto &eig : diag.eigs()) {
+      discarded = discarded || eig.Drange().size() > 0;
+      for (const auto i : range0(eig.getnrall())) highest = std::max(highest, double(eig.values.abs_zero(i)));
+    }
+    return discarded ? highest : 0.0;
   }
 
   void check_manifest() const {
@@ -367,7 +389,9 @@ template<scalar S> class Snapshot {
       double later = 0;
       for (size_t n = N + 1; n <= last(); n++) later += record(n).wn;
       check_shell(current, later, Sym, P.T);
-      if (N > first()) check_reduction(current, previous, Sym);
+      if (N > first()) check_reduction(current, previous, previous_basis(N), Sym);
+      if (N == first()) seed_density_ = reduced_density_matrix(current, seed, Sym);
+      max_transition_ = std::max(max_transition_, max_transition(current.diag));
       previous.swap(current.rho);
       current.diag.truncate_perform();
       current.diag.clear_eigenvectors();
@@ -386,6 +410,11 @@ template<scalar S> class Snapshot {
   [[nodiscard]] const DiagInfo<S> &previous_basis(const size_t N) const { return kept_.at(index(N)); }
   // Kept states of shell N without eigenvectors, for MatrixElements::trim(). All states for the last shell.
   [[nodiscard]] const DiagInfo<S> &kept_basis(const size_t N) const { return kept_.at(index(N) + 1); }
+
+  // Full density matrix, traced over all sites added to the seed. Gives the exact expectation values of all operators of the seed.
+  [[nodiscard]] const DensMatElements<S> &seed_density() const noexcept { return seed_density_; }
+  // Bound for the absolute values of the energies in all partial spectral functions.
+  [[nodiscard]] double max_transition() const noexcept { return max_transition_; }
 
   // Reads shell N from the disk.
   [[nodiscard]] ShellData<S> shell(const size_t N) const {
@@ -409,24 +438,6 @@ template<scalar S> class Snapshot {
     return s;
   }
 };
-
-// ==================================================================================================================
-// ENTRY POINT OF THE PSF ENGINE. Not implemented yet: the run ends after the validation of the snapshot.
-// seed: operators from data, in the basis snapshot.previous_basis(snapshot.first())
-// ==================================================================================================================
-template<scalar S>
-void run_psf_engine([[maybe_unused]] const Snapshot<S> &snapshot, [[maybe_unused]] const Operators<S> &seed, [[maybe_unused]] const Symmetry<S> &Sym,
-                    [[maybe_unused]] const Params &P) {
-  fmt::print("mpnrg: the calculation of partial spectral functions is not implemented yet\n");
-}
-
-// The mpnrg=psf run, called instead of the NRG sweeps.
-template<scalar S>
-void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_seed, const Operators<S> &operators_seed) {
-  const Snapshot<S> snapshot(P.mpnrg_snapshot, diag_seed, P, Sym);
-  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot.first(), snapshot.last());
-  run_psf_engine(snapshot, operators_seed, Sym, P);
-}
 
 } // namespace NRG::mpnrg
 

@@ -60,6 +60,16 @@ foreach(case IN ITEMS Foundations Untruncated Truncated DecoupledTail Reference)
     LABELS scientific TIMEOUT 300 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
 endforeach()
 
+# Partial spectral functions of one and two operators from chains solved by nrg, against that reference and FDM.
+foreach(case IN ITEMS real complex low_temperature high_temperature untruncated ninit1_bandrescale noninteracting attractive)
+  set(test_name "scientific_mpnrg_psf_${case}")
+  add_test(NAME ${test_name}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_psf.py" --nrg $<TARGET_FILE:nrg>
+      --nrginit $<TARGET_FILE:nrginit++> --work-root "${CMAKE_CURRENT_BINARY_DIR}/runs/$<CONFIG>/${test_name}" ${case})
+  set_tests_properties(${test_name} PROPERTIES
+    LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
+endforeach()
+
 add_test(NAME scientific_bcft COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s tests)
 set_tests_properties(scientific_bcft PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/tools/bcft")
 list(APPEND scientific_tests scientific_bcft)

@@ -19,7 +19,6 @@ namespace {
 constexpr double exact = 1e-13;
 
 Leg opposite(const Leg &leg) { return {leg.spin == Spin::up ? Spin::down : Spin::up, leg.dagger}; }
-Leg conjugate(const Leg &leg) { return {leg.spin, !leg.dagger}; }
 
 // Closed forms derived from q_s = U n_s' d_s, written with d and d^dag only
 template<scalar S> TransferOperator<S> closed_contact(const AndersonOperators<S> &ops, const Leg &a, const Leg &b) {
@@ -109,6 +108,7 @@ TYPED_TEST(MpnrgRegistry, seed_from_data_file) {
   const TransferOperator<S> n_d({0, 0}, Parity::even, seed.ops.at("n_d"));
   check("data file: n_up + n_down - n_d", max_abs(ops.n(Spin::up) + ops.n(Spin::down) - n_d), exact);
   EXPECT_THROW(static_cast<void>(make_anderson_operators(seed, diag, 1.001)), std::invalid_argument);
+  EXPECT_EQ(make_anderson_operators(seed, diag).U, 1.0); // determined from the seed
 }
 
 TYPED_TEST(MpnrgRegistry, rejects_invalid_seed) {
@@ -156,13 +156,28 @@ TYPED_TEST(MpnrgRegistry, rejects_invalid_seed) {
   EXPECT_THROW(make(trimmed, incomplete, U), std::invalid_argument);
 }
 
+TYPED_TEST(MpnrgRegistry, interaction_from_seed) {
+  using S = TypeParam;
+  Chain<S> chain;
+  const auto ops = make_anderson_operators(chain.seed_operators, chain.seed);
+  EXPECT_EQ(ops.U, Chain<S>::U); // rounding errors are removed
+  EXPECT_LE(ops.interaction_residual, exact);
+  // Levels that no Hamiltonian with H_int = U n_up n_down has
+  auto shifted = chain.seed;
+  auto levels = shifted.at(Invar(0, 1)).values.all_rel();
+  levels.front() -= 0.1;
+  shifted.at(Invar(0, 1)) = NRG::Eigen<S>(levels, 1.0);
+  EXPECT_THROW(static_cast<void>(make_anderson_operators(chain.seed_operators, shifted)), std::invalid_argument);
+}
+
 TYPED_TEST(MpnrgRegistry, noninteracting_contacts_vanish) {
   using S = TypeParam;
   Chain<S> chain;
   // Without the interaction energy the seed is not consistent with U = 0; use a degenerate seed instead.
   DiagInfo<S> flat;
   for (const auto &[I, eig] : chain.seed) flat[I] = NRG::Eigen<S>(std::vector<double>(eig.getnrall(), 0.0), 1.0);
-  const auto ops = make_anderson_operators(chain.seed_operators, flat, 0.0);
+  const auto ops = make_anderson_operators(chain.seed_operators, flat);
+  EXPECT_EQ(ops.U, 0.0);
   for (const auto &a : all_legs) {
     EXPECT_EQ(max_abs(ops.q(a)), 0.0);
     for (const auto &b : all_legs) EXPECT_TRUE(ops.contact(a, b).empty());

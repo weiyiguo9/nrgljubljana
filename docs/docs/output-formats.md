@@ -40,11 +40,13 @@ can change between releases.
 | `report.nrg` | `reportdiagonal>0` | [Diagonal matrix elements](#reportnrg) of the lowest states of each subspace. |
 | `absolute_energies.dat` | `dumpabsenergies=true` | [Energies relative to the ground state of the last shell](#absolute_energiesdat). |
 | `subspaces.dat` | `dumpsubspaces=true` | [Dimensions of the subspaces](#subspacesdat). |
+| `psf.h5` | `mpnrg=psf` | [Partial spectral functions](hdf5-output.md#partial-spectral-functions-psfh5), HDF5. The name is set by `mpnrg_output`. |
 | `raw.h5` | `h5raw=true` | [HDF5 data](hdf5-output.md) of the NRG sweep. |
 | `raw-dm.h5` | `h5raw=true` and a second sweep | HDF5 data of the DM-NRG and FDM sweep. |
 | `DONE` | `done=true` and successful completion | Empty file that marks success. |
 | `unitaryN`, `rhoN`, `rhofdmN`, `rhogsN`, `rhoddN` | Needed by a second sweep or by `resume=true` | [Boost archives](#workdir-files) in the temporary workdir or the checkpoint directory. |
 | `tdnrg_scales`, a copy of `seed.vec` | `tdnrg=initial` | Energy scales and seed of the initial Hamiltonian, in the checkpoint directory. |
+| `unitaryN`, `rhofdmN`, `rhoddN`, `mpnrg_manifest` | `mpnrg=snapshot` | [Snapshot](mpnrg.md#files) for multipoint NRG, in the checkpoint directory. |
 | `.nrg.lock` | `--checkpoint-dir` | Lock that prevents simultaneous use of the directory. |
 
 Extension modules in C++ or Mathematica can write further files.

@@ -538,17 +538,22 @@ $A(\omega,t)$ is that of the [initial run](tdnrg.md#running-a-quench).
 
 ### Multipoint NRG
 
-Two runs with the same `data`; see [the procedure and the conventions](mpnrg.md). The calculation of partial spectral
-functions itself is not implemented yet.
+Two runs with the same `data`; see [the procedure and the conventions](mpnrg.md).
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
-| `mpnrg` | string | empty | `snapshot`: calculate the full density matrix at `T`, as for FDM spectra, and keep all files needed by the second run. `psf`: perform no NRG sweep, but read and check the snapshot. Empty or `off`: no multipoint calculation. |
+| `mpnrg` | string | empty | `snapshot`: calculate the full density matrix at `T`, as for FDM spectra, and keep all files needed by the second run. `psf`: perform no NRG sweep, but read the snapshot and calculate the partial spectral functions of the request. Empty or `off`: no multipoint calculation. |
 | `mpnrg_snapshot` | string | empty | `mpnrg=psf` only, and required there: the checkpoint directory of the `mpnrg=snapshot` run. |
+| `mpnrg_request` | string | empty | `mpnrg=psf` only, and required there: the file with the [list of partial spectral functions](mpnrg.md#request). |
+| `mpnrg_output` | string | `psf.h5` | Name of the [result file](hdf5-output.md#partial-spectral-functions-psfh5). An existing file is replaced. |
+| `mpnrg_bins` | integer | 16 | Points per decade of the [frequency grid](mpnrg.md#frequency-grid), at least 1. |
+| `mpnrg_emin` | real | 0 | Lowest positive point of the grid. 0: `T/20`. |
+| `mpnrg_emax` | real | 0 | The grid ends at the first point that is not below this energy. Weight at higher energies is assigned to the last point, with a warning. 0: the highest transition energy in the snapshot, so that this does not occur. |
+| `mpnrg_poles` | boolean | false | Write the peaks with their exact energies. Excludes `mpnrg_bins`, `mpnrg_emin` and `mpnrg_emax`. |
 
 Both modes need `symtype=QSZ` and `T`, and exclude `tdnrg`, `floquet`, `substeps`, `project`, `lastalloverride=true` and `diagratio` below 1. The
 `mpnrg=snapshot` run needs `nrg --checkpoint-dir DIR` with `resume=true`. It ignores `removefiles`, and performs the second sweep only
-if spectra, `fdmexpv`, `h5raw` or a hook need it.
+if spectra, `fdmexpv`, `h5raw` or a hook need it. It rejects the parameters that belong to the `mpnrg=psf` run.
 
 ### Square-Root FDM
 

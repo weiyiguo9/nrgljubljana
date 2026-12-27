@@ -1,7 +1,7 @@
 # HDF5 Output And Shell Indices
 
 The HDF5 files `raw.h5` and `raw-dm.h5` contain the eigenvalues, eigenvectors and operator matrices of the shells
-in double precision. The numbering of the shells [below](#shell-indices) applies to all output files. The text files are described in
+in double precision, and [`psf.h5`](#partial-spectral-functions-psfh5) partial spectral functions. The numbering of the shells [below](#shell-indices) applies to all output files. The text files are described in
 [Output formats](output-formats.md).
 
 ## HDF5 Output
@@ -81,6 +81,53 @@ after reading the chain length from `data`.
 With the symplectic symmetry types, the group `structure/<I>` also contains the arrays `local_multiplets`
 and `fusion_copies`, with zero-based numbers for each element of `ancestors`.
 
+## Partial Spectral Functions: `psf.h5`
+
+Written by a run with [`mpnrg=psf`](mpnrg.md#partial-spectral-functions), under the name given by `mpnrg_output`. The file appears only when it is
+complete. `c++/mpnrg/psf_file.hpp` contains functions to read it in C++. Energies are in the
+unit of energy of the model. Single values are arrays with one element.
+
+| Dataset | Content |
+| --- | --- |
+| `meta/schema_version` | 1 |
+| `meta/generator`, `meta/symtype`, `meta/interaction` | Program and version, `QSZ`, and the interaction that defines the operators `q`, `H_int = U n_up n_down` |
+| `meta/scalar` | `real` or `complex` |
+| `meta/representation` | `binned` or `poles` |
+| `meta/T`, `meta/U`, `meta/Lambda`, `meta/z` | Parameters. `U` is determined from `data`. |
+| `meta/numbers/sum_rule_residual` | Largest deviation of a total weight from its [exact value](mpnrg.md#checks-of-the-result) |
+| `meta/numbers/adjoint_pairs`, `adjoint_weight_residual`, `adjoint_distribution_residual` | Number of PSFs whose adjoint is also in the file or that are their own adjoint; largest difference of the weights; largest relative difference of the distributions (not for poles) |
+| `meta/numbers/car_residual`, `interaction_residual` | Deviations of the operators in `data` from the anticommutation relations, and of the eigenvalues from the interaction |
+| `meta/numbers/zero_tol` | Energies up to this value are those of degenerate states. For poles it is not applied to the energies in the file. |
+| `meta/numbers/max_transition`, `GS_energy` | Bound for the energies of all peaks; ground-state energy of the chain |
+| `meta/strings/snapshot`, `data_fingerprint` | Labels that are equal for files from the same snapshot, and for files with the same `data` |
+| `grid/n_dec`, `grid/M`, `grid/eps_min`, `grid/eps_max`, `grid/zero_tol` | [Grid](mpnrg.md#frequency-grid); only for `binned` |
+| `grid/points` | The $2M+1$ points in increasing order. Bin $b=-M,\ldots,M$ is at position $b+M$. |
+| `operators/count`, `operators/names` | Operators that occur in the file |
+| `operators/charge`, `operators/spin`, `operators/odd` | Change of $Q$ and of $2S_z$ by each operator, and 1 for fermionic operators |
+| `psf/count` | Number of entries |
+| `psf/<k>/operators` | Names $O_1,\ldots,O_\ell$ of entry $k=0,1,\ldots$, in the order of the request |
+| `psf/<k>/peaks` | Number of peaks; 1 for an expectation value. With 0 the datasets below `total_weight` are absent. |
+| `psf/<k>/connected` | 0: disconnected parts are included |
+| `psf/<k>/total_weight` | Real and imaginary part of the sum of all weights, calculated before binning |
+| `psf/<k>/weights` | Integrated weights of the peaks, not a density. For `complex` the imaginary parts are in `weights-imag`. |
+| `psf/<k>/bins` | For `binned`: table of the bins $b$, one row per peak and one column per frequency |
+| `psf/<k>/energies` | For `poles`: the same table with energies |
+| `psf/<k>/clamped_weight` | For each frequency, the weight from beyond the grid contained in the outermost bins, with `clamped_weight-imag` for `complex` |
+
+A name without a path is in the group of the first name in the row.
+
+```python
+import h5py, numpy as np
+
+with h5py.File("psf.h5") as f:
+    points, M = f["grid/points"][()], f["grid/M"][0]
+    for k in range(f["psf/count"][0]):
+        entry = f[f"psf/{k}"]
+        if entry["peaks"][0] and "bins" in entry:
+            names = " ".join(name.decode() for name in entry["operators"][()])
+            print(names, "mean energy", np.sum(points[entry["bins"][:, 0] + M] * entry["weights"][()]))
+```
+
 ## `mpvertex.h5`
 
 [`nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md) writes this file. The guide of the program
@@ -130,7 +177,7 @@ $N-1$ of the added Wilson site. The scale $\omega_N$ in the
 | Log, `flow.jsonl` (`N`), `td_truncation.dat` (`N`), `discarded_weight.dat` (`N`), `dhdz-states.dat`, `impurity_entanglement.dat`, HDF5 groups | $N$ | `Ninit` |
 | `absolute_energies.dat` | $N$ | absent |
 | `energies.nrg`, `states.nrg`, `report.nrg` | $N-1$ | `Ninit-1`, but `0` for `Ninit=0` |
-| `subspaces.dat`, `tdnrg_shells.dat`, `ndx` in all files, `unitaryN`, `rhoN`, `rhofdmN` | $N-1$ | absent |
+| `subspaces.dat`, `tdnrg_shells.dat`, `ndx` in all files, `unitaryN`, `rhoN`, `rhofdmN`, `rhoddN`, `mpnrg_manifest` | $N-1$ | absent |
 | Parameters `fdmexpvn`, `keepall` | $N-1$ | |
 | `td`, `custom`, `annotated.dat` | none; one row or block for each iteration | first row or block, with `calc0=true` |
 

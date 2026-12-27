@@ -1,18 +1,19 @@
-# Multipoint NRG: Snapshot and Conventions
+# Multipoint NRG
 
-Multipoint NRG calculates the partial spectral functions (PSFs) of three and four operators
-(S.-S. B. Lee, F. B. Kugler and J. von Delft, Phys. Rev. X 11, 041007 (2021)). The calculation has two stages, similar
-to a [quench with two Hamiltonians](tdnrg.md#running-a-quench):
+Multipoint NRG calculates the partial spectral functions (PSFs) of several operators
+(S.-S. B. Lee, F. B. Kugler and J. von Delft, Phys. Rev. X 11, 041007 (2021)), from which correlators and vertex functions
+follow. The calculation has two stages, similar to a [quench with two Hamiltonians](tdnrg.md#running-a-quench):
 
 1. `mpnrg=snapshot`: an NRG run with the backward sweep of the full density matrix (FDM). It leaves everything that the
    second stage needs in its checkpoint directory, the **snapshot**.
-2. `mpnrg=psf`: a run without NRG sweeps that reads the snapshot. Any number of such runs can use one snapshot.
+2. `mpnrg=psf`: a run without NRG sweeps that reads the snapshot and writes the requested PSFs to `psf.h5`. Any number of
+   such runs can use one snapshot.
 
-**The calculation of the PSFs is not implemented yet.** An `mpnrg=psf` run currently reads and checks the snapshot, prints
-a message and ends normally.
+**PSFs of one operator (expectation values) and of two operators are available.** Those of three and four operators are not
+implemented yet.
 
-This page describes how to make a snapshot and the conventions of its contents, for authors of code that uses
-`Snapshot<S>` in `c++/mpnrg/snapshot.hpp`. The parameters are listed under
+This page describes the two runs, the definition of the PSFs, and, from [Files](#files) on, the conventions of the snapshot
+for authors of code that uses `Snapshot<S>` in `c++/mpnrg/snapshot.hpp`. The parameters are listed under
 [Multipoint NRG](parameter-reference.md#multipoint-nrg) and the error messages under
 [Files and checkpoints](troubleshooting.md#files-and-checkpoints).
 
@@ -23,11 +24,12 @@ This page describes how to make a snapshot and the conventions of its contents, 
 ```ini
 symtype=QSZ
 T=1e-3
+ops=A_d
 mpnrg=snapshot
 resume=true
 ```
 
-Generate `data` as usual and start `nrg --checkpoint-dir ckpt`. FDM is turned on automatically. Spectra can be requested
+The operator `A_d` is required, others can be added. Generate `data` as usual and start `nrg --checkpoint-dir ckpt`. FDM is turned on automatically. Spectra can be requested
 in the same run; without them, the second (`[DM]`) sweep is skipped, because it only calculates observables.
 
 The second run has its own directory with a copy of the same `data`. Its `param` repeats the parameters of the first run and
@@ -36,10 +38,20 @@ replaces the last two lines by
 ```ini
 mpnrg=psf
 mpnrg_snapshot=../first/ckpt
+mpnrg_request=request
+```
+
+The file `request` lists the [PSFs to be calculated](#request):
+
+```text
+# Green function of the spin-up electron, and the occupancy
+d_up ddag_up
+ddag_up d_up
+n_up
 ```
 
 Start `nrg` without `--checkpoint-dir`, and remove `resume=true`. A relative path refers to the directory of the run. Requested
-spectra and averages have no effect in this run.
+spectra and averages have no effect in this run. The result is [`psf.h5`](hdf5-output.md#partial-spectral-functions-psfh5).
 
 The run stops unless all of the following hold:
 
@@ -52,6 +64,99 @@ The run stops unless all of the following hold:
 
 Do not repeat the first run while a second one reads its files. A repeated first run removes the manifest at the beginning and
 writes it again at the end; without a manifest the snapshot is not accepted.
+
+## Partial Spectral Functions
+
+### Definition
+
+The PSF of the operators $O_1,\ldots,O_\ell$ is the trace with the full density matrix $\rho$ at the temperature `T`, resolved in the
+excitation energies relative to the first state:
+
+$$
+S[O_1,\ldots,O_\ell](\varepsilon_1,\ldots,\varepsilon_{\ell-1})=\sum_{1,\ldots,\ell}
+\rho_1\thinspace(O_1)_{12}\cdots(O_\ell)_{\ell1}\prod_{j=1}^{\ell-1}\delta(\varepsilon_j-E_{j+1}+E_1) .
+$$
+
+It contains neither the sign of a permutation of fermionic operators nor a commutator, and disconnected parts are not
+subtracted. For one operator it is the expectation value $\mathrm{Tr}\thinspace\rho O$. The two orders of a pair are two different PSFs.
+The Green function of $A$ and $B$ is
+
+$$
+G_{AB}(z)=\int d\varepsilon\left[\frac{S[A,B](\varepsilon)}{z-\varepsilon}\mp\frac{S[B,A](\varepsilon)}{z+\varepsilon}\right],
+$$
+
+with the upper sign for bosonic and the lower one for fermionic operators; at $z=0$ a bosonic function has an additional term from states of equal energy.
+
+The sum over the complete basis of discarded states is, for each shell, the sum over pairs of discarded (D) and kept (K)
+states without KK, which is represented by the later shells:
+
+$$
+S[A,B](\varepsilon)=\sum_N\sum_{XY=DD,DK,KD}\sum_{s\in X,\thinspace t\in Y}(\rho_XA_{XY})_{st}(B_{YX})_{ts}\thinspace\delta(\varepsilon-E_t+E_s) .
+$$
+
+The density matrix of the kept states is not diagonal. In KD the energy is that of the **row** index of $\rho$.
+The adjoint relation $S[A,B]=S[B^\dagger,A^\dagger]^{\ast}$ is therefore exact for the total weight and in the sectors DD and DK, but in KD only
+up to a truncation error. The [greater FDM spectrum](output-formats.md#operator-order-and-spectral-sign) `A-B` is
+$S[B^\dagger,A]^{\ast}$ and the lesser one $-s\thinspace S[B,A^\dagger](-\omega)$, also for complex matrix elements and truncated chains.
+
+### Request
+
+`mpnrg_request` is the name of a text file with one PSF per line: the names of the operators in the order of the trace,
+separated by white space. `#` starts a comment, empty lines are ignored, and a repeated line is calculated once. The
+names, for `up` and `down`, are
+
+| Name | Operator |
+| --- | --- |
+| `d_up`, `ddag_up` | $d_\uparrow$, $d^\dagger_\uparrow$ |
+| `q_up`, `qdag_up` | $q_\uparrow=[d_\uparrow,H_{\rm int}]$ and its adjoint |
+| `n_up` | $n_\uparrow$ |
+| `contact:q_up,ddag_down` | $\lbrace q_\uparrow,d^\dagger_\downarrow\rbrace$, and the other 15 combinations of `q` or `qdag` with `d` or `ddag` |
+
+with $H_{\rm int}=Un_\uparrow n_\downarrow$; for the signs of the composite operators see
+[operator conventions](operator-conventions.md#operators-of-multipoint-nrg). They are built from `A_d`. $U$ is not a parameter of this run:
+it follows from the eigenvalues in `data`, is rounded to 12 digits, printed and stored in `psf.h5`. The run stops if the
+eigenvalues are not consistent with this form of the interaction, e.g. with further interactions of the impurity.
+
+`psf.h5` contains exactly one entry for each different line, in the order of the request. PSFs that vanish by symmetry, such as that of
+`d_up d_up`, have no peaks.
+
+The PSFs are evaluated by [`nrg-mpvertex`](tools.md#nrg-mpvertex). `nrg-mpvertex --request FILE` writes the list of PSFs that its
+evaluation needs, in this format. After the runs for all $z$, `nrg-mpvertex */psf.h5` merges the files and writes the self-energies, the
+class $K_1$ of the four-point vertex and the vertex up to the order $U^2$ to [`mpvertex.h5`](hdf5-output.md#mpvertexh5).
+
+### Frequency Grid
+
+The weights are assigned to the points $\varepsilon_0=0$ and
+
+$$
+\varepsilon_{\pm m}=\pm\varepsilon_{\min}10^{(m-1)/n_{\rm dec}},\qquad m=1,\ldots,M .
+$$
+
+A peak between two points is divided between them linearly in $\ln\lvert\varepsilon\rvert$. Peaks below $\varepsilon_{\min}$ are assigned to
+$\varepsilon_{\pm1}$, and those below $10^{-6}\varepsilon_{\min}$, i.e. transitions between degenerate states, to $\varepsilon_0$.
+The defaults are $n_{\rm dec}=16$ (`mpnrg_bins`), $\varepsilon_{\min}=T/20$ (`mpnrg_emin`) and a range that contains all transitions
+(`mpnrg_emax`). J.-M. Lihm *et al.*, Phys. Rev. B 109, 125138 (2024), use the same $\varepsilon_{\min}$ with 8 bins per decade at weak and
+16 at strong interaction. The points do not depend on `mpnrg_emax` and, for the same `T`, on `z`, so
+that weights can be averaged over `z`.
+
+`mpnrg_poles=true` writes all peaks with their exact energies instead. The number of peaks is that of the nonzero matrix elements, so
+use it for tests with small `keep` only.
+
+### Checks Of The Result
+
+The run calculates and prints for each PSF the deviation of its total weight from $\mathrm{Tr}\thinspace\rho O_1\cdots O_\ell$, evaluated with the
+density matrix of the seed. This identity is exact also for truncated chains. A deviation above $10^{-8}$ ends the run. It contains
+all sum rules, for example
+
+$$
+\int d\varepsilon\thinspace\bigl(S[q_\sigma,d^\dagger_\sigma]+S[d^\dagger_\sigma,q_\sigma]\bigr)=U\langle n_{\bar\sigma}\rangle .
+$$
+
+If the adjoint of a requested PSF is also requested, the run prints the difference of the total weights, which is a rounding error, and
+the relative difference of the distributions, $\sum_b\lvert S_b-S'_b\rvert/\sum_b\lvert S_b\rvert$ (with the larger of the two denominators). The second number is a truncation error, see the
+[definition](#definition). It decreases as `keep` increases.
+
+The run keeps one shell of the snapshot in memory, and the matrices of all operators in the request between the states of this shell.
 
 ## Files
 
@@ -185,4 +290,5 @@ A failure ends the run with the message `Inconsistent snapshot`. The time needed
 ## Limits
 
 Only `symtype=QSZ` is supported, with real or complex matrix elements. Not supported are `tdnrg`, `floquet=true`, `substeps=true`, `project`,
-`lastalloverride=true` and partial diagonalization (`diagratio` below 1). `mpnrg=psf` cannot be used with a hook.
+`lastalloverride=true` and partial diagonalization (`diagratio` below 1). `mpnrg=psf` cannot be used with a hook. It needs a model with a single impurity orbital
+$d$ whose only interaction is $Un_\uparrow n_\downarrow$, and the operator `A_d` in `data`.

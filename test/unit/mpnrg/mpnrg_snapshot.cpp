@@ -33,7 +33,10 @@ void set_mode(Params &P, const std::string &mode) {
   P.symtype.set_str("QSZ");
   P.T = T;
   P.mpnrg.set_str(mode);
-  if (mode == "psf") P.mpnrg_snapshot.set_str("ckpt");
+  if (mode == "psf") {
+    P.mpnrg_snapshot.set_str("ckpt");
+    P.mpnrg_request.set_str("request");
+  }
 }
 
 struct TemporaryDirectory {
@@ -151,7 +154,7 @@ template<typename S> struct Chain {
   void check() const {
     check_shell(shells[0], 0.6, *Sym, T);
     check_shell(shells[1], 0.0, *Sym, T);
-    check_reduction(shells[1], shells[0].rho, *Sym);
+    check_reduction(shells[1], shells[0].rho, shells[0].diag, *Sym);
   }
 };
 
@@ -219,6 +222,36 @@ TEST(MpnrgParams, UnsupportedSettings) { // NOLINT
   EXPECT_NE(message([&] { stray.validate(); }).find("requires mpnrg=psf"), std::string::npos);
   unknown.mpnrg = "final";
   EXPECT_NE(message([&] { unknown.validate(); }).find("Unknown mpnrg=final"), std::string::npos);
+}
+
+TEST(MpnrgParams, PsfSettings) { // NOLINT
+  const std::vector<std::pair<std::string, std::function<void(Params &)>>> cases = {
+    {"mpnrg=psf requires mpnrg_request", [](Params &P) { P.mpnrg_request = ""; }},
+    {"mpnrg_output must be", [](Params &P) { P.mpnrg_output = ""; }},
+    {"mpnrg_bins=0 must", [](Params &P) { P.mpnrg_bins = 0; }},
+    {"mpnrg_emin=-1 must", [](Params &P) { P.mpnrg_emin = -1.0; }},
+    {"mpnrg_emax=inf must", [](Params &P) { P.mpnrg_emax = std::numeric_limits<double>::infinity(); }},
+    {"mpnrg_emax=0.1 must not be below", [](Params &P) { P.mpnrg_emin = 0.2; P.mpnrg_emax = 0.1; }},
+    {"remove mpnrg_bins", [](Params &P) { P.mpnrg_poles = true; P.mpnrg_bins.set_str("8"); }}};
+  for (const auto &[expected, change] : cases) {
+    Params P;
+    set_mode(P, "psf");
+    change(P);
+    const auto error = message([&P] { P.validate(); });
+    EXPECT_NE(error.find(expected), std::string::npos) << expected << ": " << error;
+  }
+  const auto stray = [](const std::string &expected, auto Params::*setting, const std::string &value) {
+    Params P;
+    set_mode(P, "snapshot");
+    (P.*setting).set_str(value);
+    EXPECT_NE(message([&P] { P.validate(); }).find(expected + " requires mpnrg=psf"), std::string::npos) << expected;
+  };
+  stray("mpnrg_request", &Params::mpnrg_request, "r");
+  stray("mpnrg_output", &Params::mpnrg_output, "o");
+  stray("mpnrg_bins", &Params::mpnrg_bins, "8");
+  stray("mpnrg_emin", &Params::mpnrg_emin, "0.1");
+  stray("mpnrg_emax", &Params::mpnrg_emax, "1");
+  stray("mpnrg_poles", &Params::mpnrg_poles, "true");
 }
 
 TEST(MpnrgManifest, RoundTrip) { // NOLINT

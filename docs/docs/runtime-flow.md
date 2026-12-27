@@ -90,16 +90,25 @@ After the forward sweep, `NRG_calculation` performs these steps, each only if th
    back to all earlier shells
 3. `prepare_ground_state(...)`, for `tdnrg=local` with `tdnrg_state=ground`: the same for the projector on the
    ground states
-4. `prepare_rhoFDM()`, for the FDM algorithms, `tdnrg=initial` and thermal `tdnrg=local`: weights of the
+4. `prepare_rhoFDM()`, for the FDM algorithms, `mpnrg=snapshot`, `tdnrg=initial` and thermal `tdnrg=local`: weights of the
    shells, thermodynamics in `tdfdm`, and the full density matrix. For `tdnrg=initial` it also calls
-   `export_tdnrg_initial_state()`, which stores what a later `tdnrg=final` run needs.
+   `export_tdnrg_initial_state()`, which stores what a later `tdnrg=final` run needs, and
+   for `mpnrg=snapshot` `export_mpnrg_snapshot()`, for later `mpnrg=psf` runs.
 5. `run_dm_phase(...)`, i.e. `run_phase(RUNTYPE::DMNRG, ...)`, a second sweep from the first shell to the
    last. It starts from the seed operators, reads the eigenvectors of each shell from the workdir instead of
    diagonalizing, and calculates the spectral functions with the density matrices and the [time-dependent
    quantities](tdnrg.md)
 
+With `mpnrg=snapshot`, step 5 is skipped if no spectra or averages are requested.
+
 Steps 2–5 need `dm=true`, which any DM-NRG, CFS, FDM or `tdnrg` setting turns on. Finally, the function
 `finish` of the hook is called and, with `done=true`, the file `DONE` is written.
+
+## Multipoint NRG
+
+With `mpnrg=psf`, `run_psf(...)` in `c++/mpnrg/psf_engine.hpp` replaces all sweeps. It reads the request, builds the operators from the seed,
+opens and checks the [snapshot](mpnrg.md), propagates the operators from shell to shell with the stored
+eigenvectors, and writes the partial spectral functions to `psf.h5`.
 
 ## Outputs
 

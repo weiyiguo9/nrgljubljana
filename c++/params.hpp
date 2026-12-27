@@ -19,6 +19,7 @@
 #include <sstream>
 #include <ostream>
 #include <utility>
+#include <initializer_list>
 #include <list>
 #include <string>
 #include <string_view>
@@ -406,6 +407,14 @@ class Params {
   // checkpoint directory; the mpnrg=psf run performs no NRG sweep and reads them from mpnrg_snapshot.
   param<std::string> mpnrg{"mpnrg", "Role in a multipoint NRG calculation: off, snapshot or psf", "", all}; // N
   param<std::string> mpnrg_snapshot{"mpnrg_snapshot", "Checkpoint directory of the mpnrg=snapshot run", "", all}; // N
+  // Partial spectral functions: one per line, names of the operators in the order of the trace (mpnrg/request.hpp).
+  param<std::string> mpnrg_request{"mpnrg_request", "File with the list of partial spectral functions", "", all}; // N
+  param<std::string> mpnrg_output{"mpnrg_output", "HDF5 file for the partial spectral functions", "psf.h5", all}; // N
+  // Signed logarithmic frequency grid (mpnrg/grid.hpp)
+  param<int> mpnrg_bins{"mpnrg_bins", "Bins per decade for partial spectral functions", "16", all}; // N
+  param<double> mpnrg_emin{"mpnrg_emin", "Lowest nonzero grid point for partial spectral functions (0: T/20)", "0", all}; // N
+  param<double> mpnrg_emax{"mpnrg_emax", "Upper end of the grid for partial spectral functions (0: highest transition energy)", "0", all}; // N
+  param<bool> mpnrg_poles{"mpnrg_poles", "Write the exact poles of partial spectral functions instead of bins", "false", all}; // N
 
   // Estimate of the truncation error of the shell thermodynamics, written to td_truncation.dat.
   param<bool> td_truncation{"td_truncation", "Estimate the truncation error of the thermodynamics (td)", "false", all}; // N
@@ -891,8 +900,13 @@ class Params {
       throw std::invalid_argument(fmt::format("Unknown mpnrg={}; expected off, snapshot or psf.", mpnrg.value()));
     if (mpnrg_psf_run() && mpnrg_snapshot.value().empty())
       throw std::invalid_argument("mpnrg=psf requires mpnrg_snapshot, the checkpoint directory of the mpnrg=snapshot run.");
+    if (mpnrg_psf_run() && mpnrg_request.value().empty())
+      throw std::invalid_argument("mpnrg=psf requires mpnrg_request, the file with the list of partial spectral functions.");
     if (!mpnrg_psf_run() && !mpnrg_snapshot.value().empty())
       throw std::invalid_argument("mpnrg_snapshot requires mpnrg=psf.");
+    if (!mpnrg_psf_run())
+      for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_poles})
+        if (setting->is_supplied()) throw std::invalid_argument(fmt::format("{} requires mpnrg=psf.", setting->getkeyword()));
     if (!mpnrg_run()) return;
     const auto reject = [this](const bool unsupported, const std::string_view setting) {
       if (unsupported) throw std::invalid_argument(fmt::format("mpnrg={} does not support {}.", mpnrg.value(), setting));
@@ -905,6 +919,16 @@ class Params {
     reject(parity_projection(), "project");
     reject(lastalloverride, "lastalloverride=true");
     reject((diag == "dsyevr" || diag == "zheevr") && diagratio != 1.0, "partial diagonalization (diagratio<1)");
+    if (mpnrg_output.value().empty()) throw std::invalid_argument("mpnrg_output must be the name of a file.");
+    if (mpnrg_bins < 1) throw std::invalid_argument(fmt::format("mpnrg_bins={} must be at least 1.", mpnrg_bins.value()));
+    for (const auto *limit : {&mpnrg_emin, &mpnrg_emax})
+      if (!std::isfinite(limit->value()) || *limit < 0.0)
+        throw std::invalid_argument(fmt::format("{}={} must be positive, or 0 for the default.", limit->getkeyword(), limit->value()));
+    if (mpnrg_emin > 0.0 && mpnrg_emax > 0.0 && mpnrg_emax < mpnrg_emin)
+      throw std::invalid_argument(fmt::format("mpnrg_emax={} must not be below mpnrg_emin={}.", mpnrg_emax.value(), mpnrg_emin.value()));
+    for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_bins, &mpnrg_emin, &mpnrg_emax})
+      if (mpnrg_poles && setting->is_supplied())
+        throw std::invalid_argument(fmt::format("mpnrg_poles=true does not use a grid: remove {}.", setting->getkeyword()));
   }
 
   void validate() {

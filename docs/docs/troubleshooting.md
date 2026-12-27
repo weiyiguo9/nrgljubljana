@@ -64,6 +64,7 @@ A warning does not change the exit status; the run ends with status 0.
 | `WARNING: the chain is too short for T=...`, `... too long for the algorithms finite, dmnrg and cfs ...` | The energy scale of the last shell is far from `T`, and the spectra and `customfdm` are wrong. Generate `data` with the [length that corresponds to `T`](parameter-reference.md#temperature-and-chain-length). |
 | `WARNING: fdmexpvn=... is outside the calculated shells` | `customfdm` contains only the header. Omit `fdmexpvn`, or set it to `Ninit` or larger. |
 | `Warning: the states with the lowest quasienergies were discarded` | See [averages in Floquet calculations](floquet-formalism.md#what-can-be-used). |
+| `WARNING: weight ... lies beyond mpnrg_emax=...` | The [frequency grid](mpnrg.md#frequency-grid) is too short, and the weight at higher energies was assigned to its last point. Omit `mpnrg_emax`. |
 | `dsyevd failed to converge ... Retrying with dsyev` | The block is diagonalized again with another routine. The result is correct. |
 
 ## Error messages of `nrg`
@@ -85,7 +86,8 @@ launcher it is the status that the launcher returns, also nonzero.
 | `accumulation=... requires linstep>0` | Without linear bins below `accumulation` the weight of bound states would be assigned to wrong energies. | Set `linstep` to the [required resolution](parameter-reference.md#accumulation-and-linear-mesh). |
 | `floquet=true does not support fdm, ...` | The full density matrix has [no meaning in a Floquet calculation](floquet-formalism.md#spectral-algorithms-in-floquet-mode). | Use `cfs` or `dmnrg`, and `customfloquet` for averages. |
 | `mpnrg=... requires symtype=QSZ`, `mpnrg=... does not support ...` | [Multipoint NRG](mpnrg.md#limits) is not available for this symmetry type or together with the named setting. | Change `symtype`, or remove the setting. |
-| `Unknown mpnrg=...`, `mpnrg=psf requires mpnrg_snapshot`, `mpnrg_snapshot requires mpnrg=psf` | The two parameters do not describe one of the [two runs](parameter-reference.md#multipoint-nrg). | Correct them. |
+| `Unknown mpnrg=...`, `mpnrg=psf requires ...`, `mpnrg_... requires mpnrg=psf` | The parameters do not describe one of the [two runs](parameter-reference.md#multipoint-nrg). | Correct them. |
+| `mpnrg_...=... must ...`, `mpnrg_poles=true does not use a grid` | The value is outside its range, or two settings exclude each other. | See the [table of parameters](parameter-reference.md#multipoint-nrg). |
 | `The calculation has ... iterations, the maximum is 999.` | The chain is too long. With `substeps=true` the number of iterations is `Nmax` times the number of channels. | Shorten the chain. |
 
 ### `data` does not agree with `param`
@@ -118,4 +120,11 @@ launcher it is the status that the launcher returns, also nonzero.
 | `Can't open .../mpnrg_manifest: ... is not a complete snapshot` | `mpnrg_snapshot` is a wrong path, or the `mpnrg=snapshot` run did not finish. | Correct the path, or repeat that run. |
 | `The snapshot in ... was calculated from a different data file` (or `chain_file`), `... is [...] in the snapshot in ... and [...] in this run` | The [two runs](mpnrg.md#running-the-two-stages) must have the same `data` and the same parameters of the model and the truncation. | Copy `data` and the parameters from the `mpnrg=snapshot` run. |
 | `Checkpoint ... belongs to a different calculation than the other files in ...` | Files from two calculations are in one directory. | Repeat the `mpnrg=snapshot` run (or `tdnrg=initial`) in a new directory. |
+| `Can't open ..., the list of partial spectral functions given by mpnrg_request` | The file does not exist in the directory of the run. | Write the [request](mpnrg.md#request), or correct `mpnrg_request`. |
+| `..., line ...: unknown operator ...`, `... does not contain any request` | The request contains a wrong name, or no names. The message lists the valid names. | Correct the request. |
+| `partial spectral functions of 3 operators are not implemented yet` (or 4) | Only expectation values and pairs of operators can be calculated. | Remove these lines. |
+| `The directory of mpnrg_output=... does not exist` | `nrg` does not create directories. | Create it, or change `mpnrg_output`. |
+| `mpnrg: the doublet A_d is missing in data` | The operators are built from `A_d`. | Add `A_d` to `ops`, generate `data` again, and repeat the `mpnrg=snapshot` run. |
+| `mpnrg: the energies of the seed are not consistent with H_int = U n_up n_down`, `mpnrg: A_d violates the canonical anticommutation relations` | The impurity has [other interactions or orbitals](mpnrg.md#limits), or `A_d` is not $d^\dagger$. | Use a model with a single orbital and the interaction $Un_\uparrow n_\downarrow$. |
+| `mpnrg: the weights of the partial spectral function of ... add up to ... instead of ...` | An [exact sum rule](mpnrg.md#checks-of-the-result) is violated. | Repeat the `mpnrg=snapshot` run in a new directory. If the message remains, report an error of the program. |
 | `Inconsistent snapshot`, `Truncated ...`, `Malformed ...`, `Unsupported snapshot version` (`mpnrg_manifest`) | The files were changed, or written by another release. | Repeat the `mpnrg=snapshot` run in a new directory. |

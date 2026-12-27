@@ -15,9 +15,10 @@ directory against use by another process, and does not remove it.
 | --- | --- | --- |
 | `unitaryN` (`unitaryfn(...)`): eigenvalues, eigenvector blocks, ground-state shift of the shell | forward sweep | density matrices, second sweep, resumed run |
 | `rhoN` (`rhofn(...)`) | `calc_densitymatrix(...)` | DM-NRG and CFS algorithms |
-| `rhofdmN` | `calc_fulldensitymatrix(...)` | FDM algorithms, TDNRG |
+| `rhofdmN` | `calc_fulldensitymatrix(...)` | FDM algorithms, TDNRG, `mpnrg=psf` |
 | `rhogsN`: projector on the ground states | `calc_densitymatrix(...)` | `tdnrg=local` with `tdnrg_state=ground` |
-| `rhoddN`: weights of the discarded states | `tdnrg=initial` | later `tdnrg=final` run |
+| `rhoddN`: weights of the discarded states | `tdnrg=initial`, `mpnrg=snapshot` | later `tdnrg=final` or `mpnrg=psf` run |
+| `mpnrg_manifest`: parameters, hashes and numbers of all shells | `mpnrg=snapshot`, as the last file | later `mpnrg=psf` run |
 | `seed.vec`, `tdnrg_scales` | `tdnrg=initial` | later `tdnrg=final` run |
 
 `unitaryN` is written only if a density-matrix calculation, `discarded_weight` or `entanglement_flow` needs
@@ -100,7 +101,8 @@ The functions in `c++/dmnrg.hpp` calculate the density matrices between the two 
    $N-1$ from that of shell $N$ with the subspaces in `BackiterStore`, and save it. For the full density
    matrix, add the weights of the states discarded at shell $N$ from `ThermoStore`.
 
-The second sweep then loads `unitaryN` and the density matrices of each shell.
+The second sweep then loads `unitaryN` and the density matrices of each shell. A [`mpnrg=psf` run](mpnrg.md) has no sweeps and loads
+them, together with `rhoddN`, from the checkpoint directory of another run.
 
 ## Persistence Boundaries In The Main Loop
 

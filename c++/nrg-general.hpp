@@ -92,6 +92,7 @@
 #include "mk_sym.hpp"
 #include "numerics.hpp"
 #include "mpnrg/snapshot.hpp"
+#include "mpnrg/psf_engine.hpp"
 
 namespace NRG {
 

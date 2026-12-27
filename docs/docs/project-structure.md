@@ -45,6 +45,7 @@ The table follows the flow of a calculation, which is also a suitable order for 
 | `recalc.hpp`, `oprecalc.hpp` | Transformation of the operators to the new basis, choice of the operators to transform |
 | `measurements.hpp`, `algo*.hpp`, `spectrum.hpp` | Thermodynamics, expectation values, spectral functions |
 | `dmnrg.hpp` | Backward recursion for the density matrices |
+| `mpnrg/` | [Multipoint NRG](mpnrg.md): snapshot, propagation of operators, partial spectral functions, `psf.h5` |
 | `workdir.hpp`, `output.hpp`, `h5.hpp` | [Workdir](state-and-persistence.md), text files and HDF5 output |
 | `symmetry.hpp`, `mk_sym.hpp`, `symmetries.def`, `symmetry/` | [Symmetry types](symmetry-framework.md): interface, construction, registry, classes `sym-*-impl.hpp` |
 | `abelian_shell.hpp`, `su2_shell.hpp`, `symplectic.cc` | [Coefficients of the added sites](symmetry-framework.md#coefficient-tables) |
@@ -79,6 +80,6 @@ The [tools guide](tools.md) describes their use.
 - `test/nrginit++/`, `test/templates/`: tests of `nrginit++`, its seeds and templates
 - `test/nrginit/`, `test/nrginit_spsu2/`, `test/nrginit+nrgrun*/`, `test/models*`: tests of `nrginit`, which need Mathematica
 - `test/scientific/`: comparisons with independent exact solutions
-- `test/tdnrg/`, `test/hooks/`, `test/mixchain+nrgrun/`, `test/impurity_entanglement/`, `test/pairing/`, `test/diag_fallback/`: tests of individual features
+- `test/tdnrg/`, `test/mpnrg/`, `test/hooks/`, `test/mixchain+nrgrun/`, `test/impurity_entanglement/`, `test/pairing/`, `test/diag_fallback/`: tests of individual features
 - `test/reference/`: high-precision reference values for the unit tests
 - `test/test_long/`: tests with a long run time

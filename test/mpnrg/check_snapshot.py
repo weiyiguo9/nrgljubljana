@@ -7,9 +7,10 @@ A truncated QSZ SIAM in a magnetic field, with real and with complex matrix elem
 
 1. The snapshot run needs no FDM setting. It writes the same thermodynamics (tdfdm) as an ordinary FDM run,
    and it leaves the files of all shells in the checkpoint directory, also if spectra are calculated.
-2. The mpnrg=psf run performs no sweep, passes the consistency checks of the solver, and writes DONE.
+2. The mpnrg=psf run performs no sweep, passes the consistency checks of the solver, and writes psf.h5 and DONE. The solver
+   itself stops if a sum rule is violated; test/scientific/validate_mpnrg_psf.py checks the numbers.
 3. The mpnrg=psf run stops if data, a physical parameter, the scalar type or any file does not belong to the
-   snapshot, or if the snapshot is not complete.
+   snapshot, if the snapshot is not complete, or if the request or the operators in data are not valid.
 """
 
 from pathlib import Path
@@ -23,11 +24,19 @@ PARAM = dict(symtype="QSZ", model="SIAM", variant="MAGFIELDEPS", Ninit=0, Nmax=N
              discretization="Z", tri="old", keepenergy=4, keepmin=20, keep=60, T=0.05, ops="n_d A_d")
 EXTRA = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
 STAGE1 = dict(mpnrg="snapshot", resume="true")
-STAGE2 = dict(mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt")
+STAGE2 = dict(mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt", mpnrg_request="request")
+REQUEST = """# name of one PSF per line
+d_up ddag_up
+ddag_up d_up   # the other order
+contact:q_up,ddag_down contact:qdag_up,d_down
+contact:q_up,d_down contact:qdag_up,ddag_down
+n_up n_up
+n_up
+"""
 # The hybridization has a complex phase, so that the eigenvectors are complex.
 COMPLEX_MODEL = """def1ch[1];
 Hc = gammaPolCh[1] Sum[(1 + I)/Sqrt[2] nc[f[CR, 0, s], d[AN, s]] + (1 - I)/Sqrt[2] nc[d[CR, s], f[AN, 0, s]], {s, {DO, UP}}];
-H = H0 + Hc;
+H = eps number[d[]] + U hubbard[d[]] + B spinz[d[]] + Hc;
 """
 
 
@@ -65,8 +74,10 @@ def main():
         run([nrginit], directory)
         return directory / "data"
 
-    def solve(directory, param, data, checkpoint=None, error=None):
+    def solve(directory, param, data, checkpoint=None, error=None, request=REQUEST):
         write_param(directory, param, EXTRA)
+        if param.get("mpnrg") == "psf" and request:
+            (directory / "request").write_text(request)
         shutil.copy(data, directory / "data")
         log = run([nrg] + (["--checkpoint-dir", checkpoint] if checkpoint else []), directory, error)
         assert error or (directory / "DONE").exists()
@@ -105,8 +116,15 @@ def main():
 
         log = solve(root / "psf", dict(param, **STAGE2), data)
         assert f"is consistent, shells 0 to {NMAX - 1}" in log and "Iteration" not in log
-        outputs = {p.name for p in (root / "psf").iterdir()} - {"param", "data", "log", "DONE"}
-        assert not outputs, f"unexpected files {outputs}"
+        outputs = {p.name for p in (root / "psf").iterdir()} - {"param", "data", "request", "log", "DONE"}
+        assert outputs == {"psf.h5"}, f"unexpected files {outputs}"
+        assert "with U=0.7 (determined from data)" in log
+        weights = [complex(w.replace("i", "j")) for w in re.findall(r"^  \S.*: weight (\S+), ", log, flags=re.M)]
+        assert len(weights) == 6 and abs(weights[0] + weights[1] - 1) < 1e-10 and abs(weights[1] - weights[5]) < 1e-10, weights
+        assert "WARNING: weight" not in log
+        log = solve(root / "psf_grid", dict(param, **STAGE2, mpnrg_emax=0.3, mpnrg_bins=4, mpnrg_emin=0.01, mpnrg_output="low.h5"), data)
+        assert "WARNING: weight" in log and "beyond mpnrg_emax=0.3" in log and (root / "psf_grid" / "low.h5").exists()
+        solve(root / "psf_poles", dict(param, **STAGE2, mpnrg_poles="true"), data)
         assert {p.name for p in snapshot.iterdir()} == expected_files, "the snapshot must not change"
 
     root, param = work / "real", PARAM
@@ -124,9 +142,9 @@ def main():
     # Snapshot run without the required directory
     solve(root / "no_directory", dict(param, mpnrg="snapshot"), data, error="mpnrg=snapshot requires a persistent checkpoint directory")
 
-    def rejected(label, error, settings=None, file=data, directory="../../snapshot/ckpt"):
+    def rejected(label, error, settings=None, file=data, directory="../../snapshot/ckpt", request=REQUEST):
         stage2 = {**param, **STAGE2, "mpnrg_snapshot": directory, **(settings or {})}
-        solve(root / "rejected" / label, stage2, file, error=error)
+        solve(root / "rejected" / label, stage2, file, error=error, request=request)
 
     other = initialize(root / "init_other", param, dict(EXTRA, U=0.71))
     rejected("data", "different data file", file=other)
@@ -136,6 +154,13 @@ def main():
         rejected(key, f"{key} is [", {key: value})
     rejected("missing", "is not a complete snapshot", directory="../../nothing")
     rejected("no_manifest", "is not a complete snapshot", directory="../../../complex")
+
+    rejected("no_request", "Can't open request", request=None)
+    rejected("operator", "request, line 2: unknown operator d_dn", request="n_up\nd_dn ddag_dn\n")
+    rejected("three", "of 3 operators are not implemented yet", request="d_up ddag_up n_up\n")
+    rejected("output", "The directory of mpnrg_output=nowhere/psf.h5 does not exist", {"mpnrg_output": "nowhere/psf.h5"})
+    rejected("no_A_d", "the doublet A_d is missing", file=initialize(root / "init_no_A_d", dict(param, ops="n_d"), EXTRA))
+    rejected("steps", "mpnrg_snapshot requires mpnrg=psf", {"mpnrg": "snapshot"})
 
     def damaged(label, error, change):
         copy = root / f"damaged_{label}"
