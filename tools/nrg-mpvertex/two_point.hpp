@@ -16,10 +16,10 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
-#include <map>
 #include <numbers>
 #include <set>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <boost/math/quadrature/gauss.hpp>
@@ -40,41 +40,50 @@ struct TwoPointSpectrum {
   std::vector<SpectralWeight> weights; // increasing energies, without repetitions
 };
 
+// Sorts the weights and adds those with equal energies, in the order in which they are given.
+[[nodiscard]] inline std::vector<SpectralWeight> combined(std::vector<SpectralWeight> weights) {
+  std::stable_sort(weights.begin(), weights.end(), [](const auto &a, const auto &b) { return a.energy < b.energy; });
+  std::size_t size = 0;
+  for (std::size_t k = 0; k < weights.size(); k++) {
+    if (size > 0 && weights[size - 1].energy == weights[k].energy) {
+      weights[size - 1].first += weights[k].first;
+      weights[size - 1].second += weights[k].second;
+    } else {
+      weights[size++] = weights[k];
+    }
+  }
+  weights.resize(size);
+  weights.shrink_to_fit();
+  return weights;
+}
+
 // Connected spectrum of G[O_1, O_2] for one twist. Unless the PSF is marked as connected, <O_1><O_2> is subtracted at zero energy.
 [[nodiscard]] inline TwoPointSpectrum two_point_spectrum(const Twist &twist, const Correlator &correlator) {
   if (correlator.size() != 2) throw std::invalid_argument("A two-point spectrum has two operators.");
-  std::map<double, std::pair<Complex, Complex>> weights;
   const auto both = orderings(correlator);
   Complex product = 0.0;
   const auto &first = twist.at(both[0].operators), &second = twist.at(both[1].operators);
   const bool neutral = has_expectation_value(correlator[0].name) && has_expectation_value(correlator[1].name);
   if (neutral && !(first.connected && second.connected))
     product = twist.expectation_value(correlator[0].name) * twist.expectation_value(correlator[1].name);
-  for (std::size_t k = 0; k < first.peaks(); k++) weights[first.energies[k]].first += first.weights[k];
-  for (std::size_t k = 0; k < second.peaks(); k++) weights[-second.energies[k]].second += second.weights[k];
-  if (neutral && !first.connected) weights[0.0].first -= product;
-  if (neutral && !second.connected) weights[0.0].second -= product;
-  TwoPointSpectrum result{both[1].sign, {}};
-  for (const auto &[energy, w] : weights) result.weights.push_back({energy, w.first, w.second});
-  return result;
+  std::vector<SpectralWeight> weights;
+  weights.reserve(first.peaks() + second.peaks() + 1);
+  for (std::size_t k = 0; k < first.peaks(); k++) weights.push_back({first.energies[k], first.weights[k], 0.0});
+  for (std::size_t k = 0; k < second.peaks(); k++) weights.push_back({-second.energies[k], 0.0, second.weights[k]});
+  if (neutral && !(first.connected && second.connected)) weights.push_back({0.0, first.connected ? 0.0 : -product, second.connected ? 0.0 : -product});
+  return {both[1].sign, combined(std::move(weights))};
 }
 
 // Average with equal weights.
 [[nodiscard]] inline TwoPointSpectrum average(const std::vector<TwoPointSpectrum> &spectra) {
   if (spectra.empty()) throw std::invalid_argument("No spectra to average.");
-  std::map<double, std::pair<Complex, Complex>> weights;
+  std::vector<SpectralWeight> weights;
   const auto count = static_cast<double>(spectra.size());
   for (const auto &spectrum : spectra) {
     if (spectrum.zeta != spectra.front().zeta) throw std::invalid_argument("Spectra with different statistics.");
-    for (const auto &w : spectrum.weights) {
-      auto &sum = weights[w.energy];
-      sum.first += w.first / count;
-      sum.second += w.second / count;
-    }
+    for (const auto &w : spectrum.weights) weights.push_back({w.energy, w.first / count, w.second / count});
   }
-  TwoPointSpectrum result{spectra.front().zeta, {}};
-  for (const auto &[energy, w] : weights) result.weights.push_back({energy, w.first, w.second});
-  return result;
+  return {spectra.front().zeta, combined(std::move(weights))};
 }
 
 // Violation of detailed balance relative to the total weight. For binned PSFs it includes the displacement of the peaks.

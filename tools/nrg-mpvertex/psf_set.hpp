@@ -83,25 +83,18 @@ inline void check_sum(const PsfEntry &entry, const std::string &name) {
 
 } // namespace detail
 
-[[nodiscard]] inline PsfSet merge_psf_files(const std::vector<NamedPsfFile> &files) {
-  if (files.empty()) throw std::runtime_error("No PSF files.");
-  const auto &[first_name, first] = files.front();
-  PsfSet set;
-  set.header = first;
-  set.header.operators.clear();
-  set.header.entries.clear();
-  if (first.symtype != "QSZ") throw std::runtime_error(fmt::format("{}: symmetry type {}, only QSZ is supported.", first_name, first.symtype));
-  if (first.interaction != supported_interaction)
-    throw std::runtime_error(fmt::format("{}: the operators q are defined with '{}', expected '{}'.", first_name, first.interaction, supported_interaction));
-  if (!(first.T > 0.0)) throw std::runtime_error(fmt::format("{}: T={} is not positive.", first_name, first.T));
-  std::map<std::string, std::pair<mpnrg::PsfOperator, std::string>> operators;
-  for (const auto &named : files) {
-    const auto &name = named.name;
-    const auto &file = named.file;
-    const auto equal = [&name, &reference_name = first_name](const auto &a, const auto &b, const std::string &what) {
+// Merges the files one after the other, so that only one of them has to be in memory besides the result. The peaks are moved, not copied.
+class PsfMerger {
+ public:
+  void add(const std::string &name, PsfFile file) {
+    auto entries = std::move(file.entries);
+    file.entries.clear();
+    if (set_.twists.empty()) start(name, file);
+    const auto &first = set_.header;
+    const auto equal = [&name, &reference_name = first_name_](const auto &a, const auto &b, const std::string &what) {
       detail::require_equal(a, b, what, name, reference_name);
     };
-    const auto close = [&name, &reference_name = first_name](const double a, const double b, const std::string &what) {
+    const auto close = [&name, &reference_name = first_name_](const double a, const double b, const std::string &what) {
       detail::require_close(a, b, what, name, reference_name);
     };
     equal(file.symtype, first.symtype, "The symmetry type");
@@ -119,27 +112,55 @@ inline void check_sum(const PsfEntry &entry, const std::string &name) {
         close(file.grid_points.at(static_cast<std::size_t>(b + file.M)), first.grid_points.at(static_cast<std::size_t>(b + first.M)), "A grid point");
     }
     for (const auto &op : file.operators) {
-      const auto [it, inserted] = operators.try_emplace(op.name, op, name);
+      const auto [it, inserted] = operators_.try_emplace(op.name, op, name);
       if (!inserted && !(it->second.first == op))
         throw std::runtime_error(fmt::format("The quantum numbers of {} differ in {} and {}.", op.name, name, it->second.second));
     }
 
-    auto twist = std::find_if(set.twists.begin(), set.twists.end(), [z = file.z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
-    if (twist == set.twists.end()) twist = set.twists.insert(set.twists.end(), Twist{file.z, "", {}});
+    auto twist = std::find_if(set_.twists.begin(), set_.twists.end(), [z = file.z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
+    if (twist == set_.twists.end()) twist = set_.twists.insert(set_.twists.end(), Twist{file.z, "", {}});
     if (const auto it = file.strings.find("snapshot"); it != file.strings.end()) {
       if (!twist->snapshot.empty() && twist->snapshot != it->second)
         throw std::runtime_error(fmt::format("{} belongs to another calculation (snapshot) than the other files with z={}.", name, file.z));
       twist->snapshot = it->second;
     }
-    for (const auto &entry : file.entries) {
+    for (auto &entry : entries) {
       detail::check_sum(entry, name);
-      if (!twist->entries.emplace(entry.operators, entry).second)
+      const auto [it, inserted] = twist->entries.try_emplace(entry.operators);
+      if (!inserted)
         throw std::runtime_error(
           fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(entry.operators, " "), file.z));
+      it->second = std::move(entry);
     }
   }
-  std::sort(set.twists.begin(), set.twists.end(), [](const Twist &a, const Twist &b) { return a.z < b.z; });
-  return set;
+
+  // The merged files, with the twists in the order of z.
+  [[nodiscard]] PsfSet finish() {
+    if (set_.twists.empty()) throw std::runtime_error("No PSF files.");
+    std::sort(set_.twists.begin(), set_.twists.end(), [](const Twist &a, const Twist &b) { return a.z < b.z; });
+    return std::move(set_);
+  }
+
+ private:
+  void start(const std::string &name, const PsfFile &file) {
+    if (file.symtype != "QSZ") throw std::runtime_error(fmt::format("{}: symmetry type {}, only QSZ is supported.", name, file.symtype));
+    if (file.interaction != supported_interaction)
+      throw std::runtime_error(fmt::format("{}: the operators q are defined with '{}', expected '{}'.", name, file.interaction, supported_interaction));
+    if (!(file.T > 0.0)) throw std::runtime_error(fmt::format("{}: T={} is not positive.", name, file.T));
+    first_name_ = name;
+    set_.header = file;
+    set_.header.operators.clear();
+  }
+
+  PsfSet set_;
+  std::string first_name_;
+  std::map<std::string, std::pair<mpnrg::PsfOperator, std::string>> operators_; // each with the file that defines it
+};
+
+[[nodiscard]] inline PsfSet merge_psf_files(std::vector<NamedPsfFile> files) {
+  PsfMerger merger;
+  for (auto &[name, file] : files) merger.add(name, std::move(file));
+  return merger.finish();
 }
 
 // Throws an exception that lists all missing PSFs.

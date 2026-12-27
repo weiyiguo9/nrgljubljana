@@ -224,23 +224,27 @@ void report_condition(const FormalismResult &result, const std::string &label) {
   }
 }
 
+NRG::mpnrg::PsfFile read_file(const std::string &name) {
+  try {
+    return NRG::mpnrg::read_psf_file(name);
+  } catch (const std::exception &e) {
+    throw std::runtime_error(name + ": " + e.what());
+  }
+}
+
 void run(Arguments a) {
   if (!a.request.empty()) {
     write_request(a.request);
     return;
   }
-  std::vector<NamedPsfFile> files;
+  PsfMerger merger;
   for (const auto &name : a.files) {
     // Otherwise the result would replace its input.
     if (std::filesystem::exists(a.output) && std::filesystem::exists(name) && std::filesystem::equivalent(a.output, name))
       throw std::invalid_argument("The output file " + a.output + " is also an input file.");
-    try {
-      files.push_back({name, NRG::mpnrg::read_psf_file(name)});
-    } catch (const std::exception &e) {
-      throw std::runtime_error(name + ": " + e.what());
-    }
+    merger.add(name, read_file(name));
   }
-  const auto set = merge_psf_files(files);
+  const auto set = merger.finish();
   const Spectra spectra(set, a.options);
   const double T = spectra.T();
   if (a.omega_min == 0.0) a.omega_min = T / 10.0;
