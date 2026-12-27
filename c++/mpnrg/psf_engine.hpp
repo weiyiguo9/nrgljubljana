@@ -25,6 +25,7 @@
 #include "../flow.hpp" // NRG_PROJECT_VERSION
 #include "../operators.hpp"
 #include "../params.hpp"
+#include "../tasks.hpp"
 #include "grid.hpp"
 #include "psf_file.hpp"
 #include "registry.hpp"
@@ -198,7 +199,7 @@ void add_shell(const ShellData<S> &shell, const OperatorSet<S> &operators, const
 template<scalar S>
 [[nodiscard]] std::vector<PsfEntry> calculate_psfs(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
                                                    const std::vector<OperatorTuple> &requests, const Symmetry<S> &Sym,
-                                                   const std::optional<LogGrid> &grid, const double zero_tol) {
+                                                   const std::optional<LogGrid> &grid, const double zero_tol, const std::size_t threads) {
   std::map<OperatorId, Transfer> transfers;
   for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
   const CanonicalRequests canonical(requests, canonical_forms(anderson.U), transfers);
@@ -226,7 +227,9 @@ template<scalar S>
   std::vector<PeakCollector<S>> peaks(functions.size(), PeakCollector<S>(grid, zero_tol));
 
   fmt::print("mpnrg: {} functions, {} different ones of {} operators\n", requests.size(), functions.size(), needed.size());
-  Replay<S> replay(Sym, std::move(needed), diag_seed);
+  std::vector<const std::pair<const Transfer, TwoPointGroup> *> tasks;
+  for (const auto &group : groups) tasks.push_back(&group);
+  Replay<S> replay(Sym, std::move(needed), diag_seed, threads);
   for (auto N = snapshot.first(); N <= snapshot.last(); N++) {
     const auto shell = snapshot.shell(N); // the only shell in memory
     replay.advance(shell.diag, shell.substruct);
@@ -236,7 +239,11 @@ template<scalar S>
       const S sum = shell_expectation(shell, replay.at(id));
       sums[k] += is_adjoint ? conj_me(sum) : sum;
     }
-    for (const auto &[transfer, group] : groups) add_shell(shell, replay.operators(), transfer, group, grid, zero_tol, peaks);
+    // Each function belongs to one group, and thus to one task.
+    parallel_tasks(tasks.size(), threads, [&](const std::size_t i) {
+      const auto &[transfer, group] = *tasks[i];
+      add_shell(shell, replay.operators(), transfer, group, grid, zero_tol, peaks);
+    });
   }
 
   std::vector<PsfEntry> entries;
@@ -395,7 +402,7 @@ void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_se
     grid.emplace(P.mpnrg_bins, eps_min, eps_max);
     fmt::print("mpnrg: grid with {} bins per decade from {} to {}, {} points\n", grid->n_dec(), grid->eps_min(), grid->energy(grid->M()), grid->num_bins());
   }
-  auto entries = calculate_psfs(snapshot, diag_seed, anderson, requests, Sym, grid, zero_tol);
+  auto entries = calculate_psfs(snapshot, diag_seed, anderson, requests, Sym, grid, zero_tol, P.task_threads());
   fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot.first(), snapshot.last());
   write_psfs(snapshot, anderson, requests, P, std::move(entries), grid, eps_max, zero_tol);
 }

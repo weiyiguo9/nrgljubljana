@@ -387,6 +387,39 @@ TEST(DenseHistogram, EqualsSparseHistogram) {
   }
 }
 
+// Positions found from the preceding energy against the search for each energy alone
+TEST(LocatedEnergies, EqualsLocate) {
+  const LogGrid grid(7, 1e-5, 3.0);
+  const double zero_tol = 1e-9;
+  std::mt19937_64 gen(5);
+  std::uniform_real_distribution<double> exponent(-10.0, 1.0);
+  std::vector<double> E;
+  for (int i = 0; i < 500; i++) E.push_back((i % 2 ? 1 : -1) * std::pow(10.0, exponent(gen)));
+  for (int b = -grid.M(); b <= grid.M(); b++) E.push_back(grid.energy(b));
+  LocatedEnergies located;
+  for (const bool sorted : {false, true}) {
+    if (sorted) std::sort(E.begin(), E.end());
+    located.locate(grid, E, zero_tol);
+    ASSERT_EQ(located.positions().size(), E.size());
+    std::vector<std::size_t> clamped;
+    for (std::size_t i = 0; i < E.size(); i++) {
+      const auto l  = grid.locate(E[i], zero_tol);
+      const auto &p = located.positions()[i];
+      EXPECT_EQ(static_cast<int>(p.lower) - grid.M(), l[0].bin) << E[i];
+      EXPECT_EQ(static_cast<int>(p.upper) - grid.M(), l[l.size - 1].bin) << E[i];
+      EXPECT_NEAR(p.lower_fraction, l[0].fraction, 1e-13) << E[i];
+      EXPECT_NEAR(p.lower_fraction + p.upper_fraction, 1.0, 1e-15) << E[i];
+      if (l.clamped) clamped.push_back(i);
+    }
+    EXPECT_FALSE(clamped.empty());
+    EXPECT_EQ(located.clamped(), clamped);
+  }
+  EXPECT_THROW(located.locate(grid, {1.0, nan_value}, zero_tol), std::invalid_argument);
+  EXPECT_THROW(located.locate(grid, {1.0}, -1.0), std::invalid_argument);
+  located.locate(grid, {}, zero_tol);
+  EXPECT_TRUE(located.positions().empty());
+}
+
 TEST(DenseHistogram, OccupiedBins) {
   const LogGrid grid(1, 1.0, 100.0); // points 1, 10, 100
   DenseHistogram<double> h(grid);

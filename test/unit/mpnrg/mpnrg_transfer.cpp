@@ -202,7 +202,7 @@ TYPED_TEST(MpnrgTransfer, truncated_chain) {
   using S = TypeParam;
   Chain<S> chain;
   const auto seed = make_anderson_operators(chain.seed_operators, chain.seed, Chain<S>::U);
-  Replay<S> replay(*chain.sym, seed.operators, chain.seed);
+  Replay<S> replay(*chain.sym, seed.operators, chain.seed), threaded(*chain.sym, seed.operators, chain.seed, 3);
   // The solver's forward sweep: kept states only
   const auto flip = contact_id(up, down_dag), flip_back = contact_id(down, up_dag);
   auto solver_d = Chain<S>::merge({seed.d(up_dag), seed.d(down_dag)});
@@ -217,6 +217,11 @@ TYPED_TEST(MpnrgTransfer, truncated_chain) {
     for (const auto &eig : all.eigs()) discarded += eig.getnrdiscarded();
     EXPECT_GT(discarded, 0u);
     replay.advance(all, substruct);
+    threaded.advance(all, substruct); // with application OpenMP: one task for each block
+    for (const auto &[id, op] : seed.operators) {
+      ASSERT_EQ(threaded.at(id).blocks().size(), replay.at(id).blocks().size()) << id;
+      EXPECT_EQ(max_abs(threaded.at(id) - replay.at(id)), 0.0) << id;
+    }
     const auto cut = [&replay, &diag = all](const OperatorId &id) { return kept_block(replay.at(id), diag); };
     solver_d = chain.sym->recalc_doublet(kept, substruct, solver_d);
     solver_q = chain.sym->recalc_doublet(kept, substruct, solver_q);

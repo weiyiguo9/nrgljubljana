@@ -3,8 +3,11 @@
 #ifndef _mpnrg_replay_hpp_
 #define _mpnrg_replay_hpp_
 
+#include <cstddef>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <range/v3/all.hpp>
@@ -21,11 +24,12 @@ class Replay {
    OperatorSet<S> current; // in the basis of all states of the current shell
    OperatorSet<S> pending; // composite operators between the kept states of the current shell
    ShellDims dims;         // of the current shell
+   std::size_t threads;    // for parallel_tasks()
 
  public:
    // Start from operators in the basis of all states of the seed.
-   Replay(const Symmetry<S> &sym, OperatorSet<S> seed, const DiagInfo<S> &seed_diag) :
-     propagate(sym), current(std::move(seed)), dims(shell_dims(seed_diag)) {
+   Replay(const Symmetry<S> &sym, OperatorSet<S> seed, const DiagInfo<S> &seed_diag, const std::size_t threads_ = 1) :
+     propagate(sym), current(std::move(seed)), dims(shell_dims(seed_diag)), threads(threads_) {
      for (const auto &op : current | ranges::views::values) check_basis(op, dims, &SectorDims::all);
    }
 
@@ -46,10 +50,12 @@ class Replay {
 
    // Go to the next shell, given its eigensystem (all states, eigenvectors split in blocks) and ancestor layout.
    void advance(const DiagInfo<S> &diag, const SubspaceStructure &substruct) {
-     OperatorSet<S> next;
-     for (const auto &[id, op] : current) next.emplace(id, propagate(diag, substruct, kept_block(op, dims)));
-     for (const auto &[id, op] : pending) next.emplace(id, propagate(diag, substruct, op));
-     current = std::move(next);
+     for (const auto &[id, op] : current) pending.emplace(id, kept_block(op, dims));
+     current.clear();
+     std::vector<const TransferOperator<S> *> sources;
+     for (const auto &op : pending | ranges::views::values) sources.push_back(&op);
+     auto next = propagate(diag, substruct, sources, threads);
+     for (const auto i : range0(next.size())) current.emplace(std::next(pending.begin(), static_cast<std::ptrdiff_t>(i))->first, std::move(next[i]));
      pending.clear();
      dims = shell_dims(diag);
    }

@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Dense>
+
 namespace NRG::mpnrg {
 
 // Signed logarithmic grid: eps[0] = 0, eps[+-m] = +-eps_min 10^((m-1)/n_dec) for m = 1..M, where M is the smallest
@@ -83,16 +85,25 @@ class LogGrid {
     const auto &eps = table_->eps;
     const double a  = std::abs(E);
     const int sign  = E < 0.0 ? -1 : 1;
-    const auto single = [](const int bin, const bool clamped) { return Location{{{{bin, 1.0}, {0, 0.0}}}, 1, clamped}; };
     if (a <= zero_tol) return single(0, false);
     if (a < eps.front()) return single(sign, false);
     if (a >= eps.back()) return single(sign * M(), true);
-    // eps[m] <= a < eps[m+1], with eps[m] stored at position m-1
     const int m = static_cast<int>(std::upper_bound(eps.begin(), eps.end(), a) - eps.begin());
-    if (a == eps[m - 1]) return single(sign * m, false);
-    const auto &log_eps = table_->log_eps;
-    const double f      = (log_eps[m] - std::log(a)) / (log_eps[m] - log_eps[m - 1]);
-    return Location{{{{sign * m, f}, {sign * (m + 1), 1.0 - f}}}, 2, false};
+    return between(sign, a, std::log(a), m);
+  }
+
+  // The same for a sequence of energies: log_a = ln|E| is given, and m is the result of the search for the preceding energy (at first any
+  // number from 1 to M). Consecutive energies that are close to each other need no search.
+  [[nodiscard]] Location locate_next(const double E, const double log_a, const double zero_tol, int &m) const {
+    const auto &eps = table_->eps;
+    const double a  = std::abs(E);
+    const int sign  = E < 0.0 ? -1 : 1;
+    if (a <= zero_tol) return single(0, false);
+    if (a < eps.front()) return single(sign, false);
+    if (a >= eps.back()) return single(sign * M(), true);
+    while (a < eps[m - 1]) m--;
+    while (a >= eps[m]) m++;
+    return between(sign, a, log_a, m);
   }
 
   // Grids are equal if they have the same points, even if constructed with different eps_max.
@@ -104,6 +115,14 @@ class LogGrid {
   struct Table {
     std::vector<double> eps, log_eps; // m = 1..M
   };
+  [[nodiscard]] static Location single(const int bin, const bool clamped) { return {{{{bin, 1.0}, {0, 0.0}}}, 1, clamped}; }
+  // For eps[m] <= a < eps[m+1], with eps[m] stored at position m-1
+  [[nodiscard]] Location between(const int sign, const double a, const double log_a, const int m) const {
+    if (a == table_->eps[m - 1]) return single(sign * m, false);
+    const auto &log_eps = table_->log_eps;
+    const double f      = (log_eps[m] - log_a) / (log_eps[m] - log_eps[m - 1]);
+    return {{{{sign * m, f}, {sign * (m + 1), 1.0 - f}}}, 2, false};
+  }
   int n_dec_;
   std::shared_ptr<const Table> table_; // shared so that copies held by histograms are cheap
 };
@@ -248,10 +267,17 @@ class LocatedEnergies {
   };
 
   void locate(const LogGrid &grid, const std::vector<double> &energies, const double zero_tol) {
+    if (!(zero_tol >= 0.0)) throw std::invalid_argument("LocatedEnergies: zero_tol must be non-negative");
+    const auto size = static_cast<::Eigen::Index>(energies.size());
+    const ::Eigen::Map<const ::Eigen::ArrayXd> E(energies.data(), size);
+    if (E.isNaN().any()) throw std::invalid_argument("LocatedEnergies: an energy is NaN");
+    logarithms_.resize(size);
+    logarithms_ = E.abs().log(); // vectorized
     positions_.resize(energies.size());
     clamped_.clear();
+    int m = 1;
     for (std::size_t i = 0; i < energies.size(); i++) {
-      const auto l     = grid.locate(energies[i], zero_tol);
+      const auto l     = grid.locate_next(energies[i], logarithms_[static_cast<::Eigen::Index>(i)], zero_tol, m);
       const auto array = [&grid](const int bin) { return static_cast<std::uint32_t>(bin + grid.M()); };
       const bool two   = l.size == 2;
       positions_[i]    = {array(l[0].bin), array(l[two ? 1 : 0].bin), l[0].fraction, two ? l[1].fraction : 0.0};
@@ -264,6 +290,7 @@ class LocatedEnergies {
  private:
   std::vector<Position> positions_;
   std::vector<std::size_t> clamped_;
+  ::Eigen::ArrayXd logarithms_;
 };
 
 // Histogram with one axis for large numbers of peaks. All bins are in memory; those that received a nonzero weight are marked as

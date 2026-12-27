@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <map>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -14,6 +15,7 @@
 #include "types.hpp"
 #include "../symmetry.hpp"
 #include "../recalc.hpp"
+#include "../tasks.hpp"
 #include "../symmetry/abelian-common.hpp"
 
 namespace NRG::mpnrg {
@@ -56,16 +58,36 @@ class Propagator {
    // order of diag). The arguments diag and substruct are those of Symmetry::recalc_doublet(): eigenvectors split in
    // blocks, and the layout of the kept states of the previous shell.
    [[nodiscard]] TransferOperator<S> operator()(const DiagInfo<S> &diag, const SubspaceStructure &substruct, const TransferOperator<S> &op) const {
+     return std::move((*this)(diag, substruct, std::vector<const TransferOperator<S> *>{&op}, 1).front());
+   }
+
+   // The same for several operators, with one task for each block of each operator, see parallel_tasks()
+   [[nodiscard]] std::vector<TransferOperator<S>> operator()(const DiagInfo<S> &diag, const SubspaceStructure &substruct,
+                                                             const std::vector<const TransferOperator<S> *> &ops, const std::size_t threads) const {
      check_shell(diag, substruct);
-     MatrixElements<S> result;
-     for (const auto &ket : diag.subspaces()) {
-       // Skip blocks that vanish because all ancestor blocks are absent.
-       const auto contributes = [&](const std::size_t i) { return op.find(sym.ancestor(ket, i)) != nullptr; };
-       if (ranges::any_of(range0(shell.size()), contributes))
-         AbelianShell::recalc_tensor<S>(sym, shell, diag, substruct, op.blocks(), op.transfer().bra(ket), ket, op.transfer().invar(), op.fermionic(),
-                                        result);
-     }
-     return {op.transfer(), op.parity(), std::move(result)};
+     struct Task {
+       std::size_t op;
+       Invar ket;
+       MatrixElements<S> block;
+     };
+     std::vector<Task> tasks;
+     for (const auto k : range0(ops.size()))
+       for (const auto &ket : diag.subspaces()) {
+         // Skip blocks that vanish because all ancestor blocks are absent.
+         const auto contributes = [&, index = k](const std::size_t i) { return ops[index]->find(sym.ancestor(ket, i)) != nullptr; };
+         if (ranges::any_of(range0(shell.size()), contributes)) tasks.push_back({k, ket, {}});
+       }
+     parallel_tasks(tasks.size(), threads, [&](const std::size_t i) {
+       auto &[k, ket, block] = tasks[i];
+       const auto &op = *ops[k];
+       AbelianShell::recalc_tensor<S>(sym, shell, diag, substruct, op.blocks(), op.transfer().bra(ket), ket, op.transfer().invar(), op.fermionic(),
+                                      block);
+     });
+     std::vector<MatrixElements<S>> blocks(ops.size());
+     for (auto &task : tasks) blocks[task.op].merge(task.block);
+     std::vector<TransferOperator<S>> result;
+     for (const auto k : range0(ops.size())) result.emplace_back(ops[k]->transfer(), ops[k]->parity(), std::move(blocks[k]));
+     return result;
    }
 };
 

@@ -127,11 +127,13 @@ use the same OpenMP library as the compiler, or none.
 
 ### Task-Parallel Loops
 
-With application OpenMP, `taskth>1` runs three loops of independent tasks on `taskth` threads:
+With application OpenMP, `taskth>1` runs these loops of independent tasks on `taskth` threads:
 
 - recalculation of the operators (one task per operator)
 - the backward construction of the DM-NRG and FDM density matrices (one task per subspace)
 - the spectral functions (one task per requested spectrum and algorithm)
+- in [`mpnrg=psf` runs](mpnrg.md), the propagation of the operators (one task per block) and the partial spectral functions (one task per set of functions
+  whose first operators change the quantum numbers equally)
 
 During these loops BLAS/LAPACK is set to one thread (MKL and OpenBLAS) and restored afterwards. Each task is computed
 by one thread, so results do not depend on `taskth`. This helps most when there are many small blocks, as for
