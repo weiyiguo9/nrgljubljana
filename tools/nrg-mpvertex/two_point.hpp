@@ -16,8 +16,9 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <limits>
 #include <numbers>
-#include <set>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -183,41 +184,159 @@ struct Broadening {
 //
 // The log-Gaussian kernel is a Gaussian in x = ln(e'/energy), centered at sigma^2/4 (symmetric kernel, fermions) or sigma^2/2 (centered
 // kernel, bosons). Its convolution with the resolvent of the Fermi kernel is integrated directly, without a frequency mesh for the
-// spectral function and without a Kramers-Kronig transformation of a table. The panels are refined towards the nearest pole of the
-// resolvent, at e' = omega +- i pi gamma, so the result is accurate also for gamma much smaller than |omega|.
-[[nodiscard]] inline Complex broadened_resolvent(const double omega, const double energy, const int zeta, const Broadening &broadening) {
-  if (broadening.kernel == Broadening::Kernel::lorentzian) return 1.0 / Complex(omega - energy, broadening.sigma * std::abs(energy) + broadening.gamma);
-  if (energy == 0.0 || broadening.sigma == 0.0) return fermi_resolvent(omega - energy, broadening.gamma);
-  using Gauss         = boost::math::quadrature::gauss<double, 20>;
-  const double sigma  = broadening.sigma;
-  const double center = sigma * sigma * (zeta == 1 ? 0.5 : 0.25);
-  const double lower = center - 6.5 * sigma, upper = center + 6.5 * sigma;
-  constexpr int regular_panels = 8;
-  std::vector<double> points;
-  for (int i = 0; i <= regular_panels; i++) points.push_back(lower + (upper - lower) * i / regular_panels);
-  const Complex pole    = Complex(omega, std::numbers::pi * broadening.gamma) / energy;
-  const double nearest  = std::log(std::abs(pole));
-  const double distance = std::abs(std::arg(pole));
-  const double reach    = std::max(std::abs(nearest - lower), std::abs(nearest - upper));
-  for (double step = distance; step < reach; step *= 2.0)
-    for (const double x : {nearest - step, nearest + step})
-      if (x > lower && x < upper) points.push_back(x);
-  std::sort(points.begin(), points.end());
-  const auto integrand = [&](const double x) {
-    const double t = (x - center) / sigma;
-    return std::exp(-t * t) * fermi_resolvent(omega - energy * std::exp(x), broadening.gamma);
-  };
-  Complex sum = 0.0;
-  for (std::size_t i = 0; i + 1 < points.size(); i++) {
-    const double middle = 0.5 * (points[i] + points[i + 1]), half = 0.5 * (points[i + 1] - points[i]);
-    if (half == 0.0) continue;
-    Complex panel = 0.0;
-    for (std::size_t k = 0; k < Gauss::abscissa().size(); k++)
-      panel += Gauss::weights()[k] * (integrand(middle - half * Gauss::abscissa()[k]) + integrand(middle + half * Gauss::abscissa()[k]));
-    sum += half * panel;
+// spectral function and without a Kramers-Kronig transformation of a table. With t = (x - center)/sigma the integrand is exp(-t^2) times
+// a function whose singularities are the poles of the resolvent, at e' = omega + i pi gamma (2n + 1), n = 0, 1, ...
+//
+// - If the poles are far from the real axis of t, or at large |t|, the sum over equidistant t converges exponentially. Its nodes and weights
+//   do not depend on omega and energy and are tabulated for several distances h.
+// - Otherwise the panels of a Gauss rule are refined towards the nearest pole, so the result is accurate also for gamma much smaller than
+//   |omega|.
+//
+// The response fulfils R(-omega, -energy) = -R(omega, energy)^*, also in floating-point numbers.
+class BroadenedResolvent {
+ public:
+  BroadenedResolvent(const int zeta, const Broadening &broadening)
+     : broadening_(broadening), center_(broadening.sigma * broadening.sigma * (zeta == 1 ? 0.5 : 0.25)) {
+    if (broadening.kernel == Broadening::Kernel::lorentzian || broadening.sigma == 0.0) return;
+    smallest_ = std::exp(center_ - range * broadening.sigma);
+    largest_  = std::exp(center_ + range * broadening.sigma);
+    for (int k = 0; k <= 6; k++) {
+      Rule rule{0.5 * std::pow(2.0, -0.5 * k), {}, {}};
+      const int count = static_cast<int>(range / rule.h);
+      for (int n = -count; n <= count; n++) {
+        const double t = n * rule.h;
+        rule.ratios.push_back(std::exp(center_ + broadening.sigma * t));
+        rule.weights.push_back(rule.h * std::exp(-t * t) / std::sqrt(std::numbers::pi));
+      }
+      rules_.push_back(std::move(rule));
+    }
   }
-  return sum / (std::sqrt(std::numbers::pi) * sigma);
-}
+
+  [[nodiscard]] Complex operator()(const double omega, const double energy) const {
+    if (broadening_.kernel == Broadening::Kernel::lorentzian)
+      return 1.0 / Complex(omega - energy, broadening_.sigma * std::abs(energy) + broadening_.gamma);
+    if (energy == 0.0 || broadening_.sigma == 0.0) return fermi_resolvent(omega - energy, broadening_.gamma);
+    const double h = largest_distance(omega, energy);
+    for (const auto &rule : rules_)
+      if (rule.h <= h) {
+        Complex sum = 0.0;
+        for (std::size_t k = 0; k < rule.ratios.size(); k++) sum += rule.weights[k] * fermi_resolvent(omega - energy * rule.ratios[k], broadening_.gamma);
+        return sum;
+      }
+    return refined(omega, energy);
+  }
+
+  // The integral with refined panels, for all arguments with a nonzero energy.
+  [[nodiscard]] Complex refined(const double omega, const double energy) const {
+    using Gauss        = boost::math::quadrature::gauss<double, 20>;
+    const double sigma = broadening_.sigma, lower = center_ - range * sigma, upper = center_ + range * sigma;
+    constexpr int regular_panels = 8;
+    std::vector<double> points;
+    for (int i = 0; i <= regular_panels; i++) points.push_back(lower + (upper - lower) * i / regular_panels);
+    const Complex pole    = Complex(omega, std::numbers::pi * broadening_.gamma) / energy;
+    const double nearest  = std::log(std::abs(pole));
+    const double distance = std::abs(std::arg(pole));
+    const double reach    = std::max(std::abs(nearest - lower), std::abs(nearest - upper));
+    for (double step = distance; step < reach; step *= 2.0)
+      for (const double x : {nearest - step, nearest + step})
+        if (x > lower && x < upper) points.push_back(x);
+    std::sort(points.begin(), points.end());
+    const auto integrand = [&](const double x) {
+      const double t = (x - center_) / sigma;
+      return std::exp(-t * t) * fermi_resolvent(omega - energy * std::exp(x), broadening_.gamma);
+    };
+    Complex sum = 0.0;
+    for (std::size_t i = 0; i + 1 < points.size(); i++) {
+      const double middle = 0.5 * (points[i] + points[i + 1]), half = 0.5 * (points[i + 1] - points[i]);
+      if (half == 0.0) continue;
+      Complex panel = 0.0;
+      for (std::size_t k = 0; k < Gauss::abscissa().size(); k++)
+        panel += Gauss::weights()[k] * (integrand(middle - half * Gauss::abscissa()[k]) + integrand(middle + half * Gauss::abscissa()[k]));
+      sum += half * panel;
+    }
+    return sum / (std::sqrt(std::numbers::pi) * sigma);
+  }
+
+ private:
+  static constexpr double range = 6.5; // of |t|; the Gaussian is 4e-19 there
+
+  struct Rule {
+    double h;
+    std::vector<double> ratios, weights; // e'/energy and the weight of each node
+  };
+
+  // Largest distance h of equidistant t for full accuracy, 0 if a pole is close. A pole at t changes the sum by a relative amount of the order
+  // exp(-Re(t)^2 + Im(t)^2 - 2 pi |Im(t)|/h), and the Gaussian alone by exp(-(pi/h)^2). Poles with |Re(t)| > range do not contribute.
+  // The imaginary part of the others is at least that of the smallest angle that the poles, which are on a line parallel to the imaginary
+  // axis of e'/energy, have in the annulus smallest_ < |e'/energy| < largest_.
+  [[nodiscard]] double largest_distance(const double omega, const double energy) const {
+    constexpr double exponent = 38.0; // exp(-38) = 3e-17
+    const double real = omega / energy, imag = std::numbers::pi * broadening_.gamma / std::abs(energy), nearest = std::hypot(real, imag);
+    if (nearest >= largest_) return rules_.front().h;
+    double angle = 0.5 * std::numbers::pi;
+    if (real > 0.0) angle = nearest >= smallest_ ? std::atan2(imag, real) : std::acos(real / smallest_);
+    const double distance = std::min(angle / broadening_.sigma, std::sqrt(exponent));
+    return 2.0 * std::numbers::pi * distance / (exponent + distance * distance);
+  }
+
+  Broadening broadening_;
+  double center_, smallest_ = 0.0, largest_ = 0.0;
+  std::vector<Rule> rules_; // decreasing h
+};
+
+// Responses R(omega_i, energy_k) in the rows i of a table that is calculated in pairs of rows. Pairs of opposite frequencies and pairs of
+// opposite energies are recognized, and each value that follows from R(-omega, -energy) = -R(omega, energy)^* is not calculated again.
+// Neither the frequencies nor the energies have to be symmetric.
+class MirroredResponse {
+ public:
+  // 'energies' in increasing order, without repetitions
+  MirroredResponse(const std::vector<double> &omega, std::vector<double> energies, const int zeta, const Broadening &broadening)
+     : energies_(std::move(energies)), mirror_(energies_.size(), none), resolvent_(zeta, broadening) {
+    for (std::size_t k = 0; k < energies_.size(); k++) {
+      const auto it = std::lower_bound(energies_.begin(), energies_.end(), -energies_[k]);
+      if (it != energies_.end() && *it == -energies_[k]) mirror_[k] = static_cast<std::size_t>(it - energies_.begin());
+    }
+    std::vector<std::size_t> order(omega.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&omega](const std::size_t a, const std::size_t b) {
+      return std::pair{std::abs(omega[a]), omega[a]} < std::pair{std::abs(omega[b]), omega[b]};
+    });
+    for (std::size_t i = 0; i < order.size(); i++) {
+      const bool paired = i + 1 < order.size() && omega[order[i]] == -omega[order[i + 1]] && omega[order[i]] != 0.0;
+      groups_.push_back({omega[order[i]], order[i], paired ? order[i + 1] : none});
+      if (paired) i++;
+    }
+  }
+
+  [[nodiscard]] std::size_t groups() const { return groups_.size(); }
+
+  // Calls f(i, response) for one or two frequencies omega_i; response[k] belongs to the energy k.
+  template<typename F> void visit(const std::size_t group, F &&f) const {
+    const auto &[omega, first, second] = groups_[group];
+    std::vector<Complex> response(energies_.size());
+    for (std::size_t k = 0; k < energies_.size(); k++) {
+      const bool known = omega == 0.0 && mirror_[k] < k;
+      response[k]      = known ? -std::conj(response[mirror_[k]]) : resolvent_(omega, energies_[k]);
+    }
+    f(first, response);
+    if (second == none) return;
+    std::vector<Complex> opposite(energies_.size());
+    for (std::size_t k = 0; k < energies_.size(); k++)
+      opposite[k] = mirror_[k] != none ? -std::conj(response[mirror_[k]]) : resolvent_(-omega, energies_[k]);
+    f(second, opposite);
+  }
+
+ private:
+  static constexpr std::size_t none = std::numeric_limits<std::size_t>::max();
+  struct Group {
+    double omega;              // of 'first'
+    std::size_t first, second; // positions of omega and, unless 'none', of -omega
+  };
+  std::vector<double> energies_;
+  std::vector<std::size_t> mirror_; // position of the opposite energy, or 'none'
+  BroadenedResolvent resolvent_;
+  std::vector<Group> groups_;
+};
 
 // Keldysh components of several spectra with the same statistics: result[spectrum][frequency].
 [[nodiscard]] inline std::vector<std::vector<Sample>> keldysh_values(const std::vector<TwoPointSpectrum> &spectra, const std::vector<double> &omega,
@@ -227,19 +346,19 @@ struct Broadening {
   std::vector<std::vector<Sample>> result(spectra.size(), std::vector<Sample>(omega.size()));
   if (spectra.empty()) return result;
   const int zeta = spectra.front().zeta;
-  std::set<double> distinct;
+  std::vector<double> energies;
   for (const auto &spectrum : spectra) {
     if (spectrum.zeta != zeta) throw std::invalid_argument("Spectra with different statistics.");
-    for (const auto &w : spectrum.weights) distinct.insert(w.energy);
+    for (const auto &w : spectrum.weights) energies.push_back(w.energy);
   }
-  const std::vector<double> energies(distinct.begin(), distinct.end());
+  std::sort(energies.begin(), energies.end());
+  energies.erase(std::unique(energies.begin(), energies.end()), energies.end());
   std::vector<std::vector<std::size_t>> positions(spectra.size());
   for (std::size_t s = 0; s < spectra.size(); s++)
     for (const auto &w : spectra[s].weights)
       positions[s].push_back(static_cast<std::size_t>(std::lower_bound(energies.begin(), energies.end(), w.energy) - energies.begin()));
-  Tools::for_each_index(omega.size(), jobs, [&](const std::size_t i) {
-    std::vector<Complex> response(energies.size());
-    for (std::size_t k = 0; k < energies.size(); k++) response[k] = broadened_resolvent(omega[i], energies[k], zeta, broadening);
+  const MirroredResponse responses(omega, std::move(energies), zeta, broadening);
+  const auto convolve = [&](const std::size_t i, const std::vector<Complex> &response) {
     for (std::size_t s = 0; s < spectra.size(); s++) {
       Complex retarded = 0.0, advanced = 0.0, keldysh = 0.0;
       double magnitude = 0.0;
@@ -256,7 +375,8 @@ struct Broadening {
       value << 0.0, advanced, retarded, keldysh;
       result[s][i] = {value, amplification(magnitude, std::abs(retarded))};
     }
-  });
+  };
+  Tools::for_each_index(responses.groups(), jobs, [&](const std::size_t group) { responses.visit(group, convolve); });
   return result;
 }
 

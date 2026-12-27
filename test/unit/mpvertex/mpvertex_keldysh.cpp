@@ -63,7 +63,7 @@ TEST(Kernel, ConvolutionOfLogGaussianAndFermi) {
             norm += w;
           }
           EXPECT_NEAR(norm, 1.0, 1e-10);
-          const auto value = broadened_resolvent(omega, peak, zeta, {Broadening::Kernel::log_gaussian, 0.3, gamma});
+          const auto value = BroadenedResolvent(zeta, {Broadening::Kernel::log_gaussian, 0.3, gamma})(omega, peak);
           EXPECT_LT(std::abs(value - expected), 1e-9 * std::abs(expected) + 1e-10) << zeta << ' ' << gamma << ' ' << peak << ' ' << omega;
         }
 }
@@ -73,12 +73,65 @@ TEST(Kernel, WidelySeparatedScales) {
   const double gamma = 1e-9;
   for (const double peak : {1.0, 1e-3})
     for (const double ratio : {0.5, 0.9, 1.0, 1.3, 2.0}) {
-      const auto value = broadened_resolvent(ratio * peak, peak, -1, {Broadening::Kernel::log_gaussian, 0.3, gamma});
+      const auto value = BroadenedResolvent(-1, {Broadening::Kernel::log_gaussian, 0.3, gamma})(ratio * peak, peak);
       EXPECT_NEAR(-value.imag() / pi / log_gaussian(ratio * peak, peak, 0.3, -1), 1.0, 1e-7);
     }
   // An energy much smaller than gamma is equivalent to zero.
-  const Broadening broadening{Broadening::Kernel::log_gaussian, 0.3, 0.1};
-  EXPECT_LT(std::abs(broadened_resolvent(0.2, 1e-15, 1, broadening) - broadened_resolvent(0.2, 0.0, 1, broadening)), 1e-11);
+  const BroadenedResolvent resolvent(1, {Broadening::Kernel::log_gaussian, 0.3, 0.1});
+  EXPECT_LT(std::abs(resolvent(0.2, 1e-15) - resolvent(0.2, 0.0)), 1e-11);
+}
+
+// The sum over equidistant nodes and the integral with refined panels agree wherever the sum is used.
+TEST(Kernel, EquidistantNodes) {
+  double largest = 0.0;
+  for (const int zeta : {-1, 1})
+    for (const double sigma : {0.02, 0.1, 0.3, 0.7, 1.5})
+      for (const double gamma : {1e-7, 1e-3, 0.3}) {
+        const BroadenedResolvent resolvent(zeta, {Broadening::Kernel::log_gaussian, sigma, gamma});
+        for (double logarithm = -8.0; logarithm < 1.0; logarithm += 0.037)
+          for (const double energy : {1.0, -1.0, 3e-4})
+            for (const double sign : {-1.0, 1.0}) {
+              const double omega = sign * std::pow(10.0, logarithm);
+              const auto expected = resolvent.refined(omega, energy);
+              largest             = std::max(largest, std::abs(resolvent(omega, energy) - expected) / std::abs(expected));
+            }
+      }
+  EXPECT_LT(largest, 1e-12);
+  RecordProperty("relative_difference", fmt::format("{:.2g}", largest));
+}
+
+TEST(Kernel, MirrorRelation) {
+  for (const auto kernel : {Broadening::Kernel::log_gaussian, Broadening::Kernel::lorentzian})
+    for (const int zeta : {-1, 1}) {
+      const BroadenedResolvent resolvent(zeta, {kernel, 0.3, 0.01});
+      for (const double omega : {0.0, 1e-3, 0.2, 0.9})
+        for (const double energy : {-0.7, -0.2, 0.0, 3e-3, 0.25}) EXPECT_EQ(resolvent(-omega, -energy), -std::conj(resolvent(omega, energy)));
+    }
+}
+
+// Frequencies and energies of which only some have an opposite one, in an arbitrary order, and a repeated frequency.
+TEST(Keldysh, MirrorWithoutSymmetricMesh) {
+  const std::vector<double> omega{0.3, -0.1, 0.0, 0.1, -0.3, 0.25, 0.1, -0.7};
+  const std::vector<double> energies{-0.6, -0.2, 0.0, 0.05, 0.2, 0.4};
+  for (const auto kernel : {Broadening::Kernel::log_gaussian, Broadening::Kernel::lorentzian})
+    for (const int zeta : {-1, 1}) {
+      const Broadening broadening{kernel, 0.3, 0.02};
+      const BroadenedResolvent resolvent(zeta, broadening);
+      TwoPointSpectrum first{zeta, {}}, second{zeta, {}};
+      for (std::size_t k = 0; k < energies.size(); k++)
+        (k % 3 == 1 ? first : second).weights.push_back({energies[k], {0.1 + 0.2 * static_cast<double>(k), 0.3}, {-0.4, 0.07 * static_cast<double>(k)}});
+      const auto values = keldysh_values({first, second}, omega, broadening, 3);
+      for (std::size_t s = 0; s < 2; s++)
+        for (std::size_t i = 0; i < omega.size(); i++) {
+          Complex retarded = 0.0, keldysh = 0.0;
+          for (const auto &w : (s == 0 ? first : second).weights) {
+            retarded += (w.first - static_cast<double>(zeta) * w.second) * resolvent(omega[i], w.energy);
+            keldysh += (w.first + static_cast<double>(zeta) * w.second) * Complex(0.0, 2.0 * resolvent(omega[i], w.energy).imag());
+          }
+          EXPECT_LT(std::abs(values[s][i].value(1, 0) - retarded), 1e-14 * std::abs(retarded));
+          EXPECT_LT(std::abs(values[s][i].value(1, 1) - keldysh), 1e-14 * std::abs(keldysh) + 1e-15);
+        }
+    }
 }
 
 // Keldysh components against the kernel of Lee, Kugler and von Delft, PRX 11, 041007, Eqs. (9) and (10), for l = 2.

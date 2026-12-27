@@ -64,8 +64,9 @@ order. The calculations with different $z$ have equal weights; the program print
 spaced. The files can contain binned or exact energies, but not a mixture.
 
 The time of the Keldysh evaluation is proportional to the number of peaks times the number of frequencies. With binned energies it
-takes about a second. Files with exact energies (`mpnrg_poles=true`) have thousands of peaks per PSF already for short chains and take
-a minute or more; `--formalism matsubara` avoids this.
+takes a fraction of a second. Files with exact energies (`mpnrg_poles=true`) have thousands of peaks per PSF already for short chains and take
+about 20 seconds or more; `--formalism matsubara` avoids this. A mesh from a file (`--mesh`) needs up to twice the time if it does not contain
+$-\omega$ for each $\omega$, because the responses to opposite frequencies and energies are calculated together.
 
 The request file has one PSF per line: the operators in the order of the trace, separated by white space. `#`
 starts a comment. A single operator requests its expectation value.
