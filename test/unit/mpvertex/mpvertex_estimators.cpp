@@ -48,7 +48,8 @@ TEST(Correlators, RequiredPsfs) {
   EXPECT_TRUE(unique.contains({"qdag_down", "q_down"}));
   EXPECT_TRUE(unique.contains({"contact:q_up,d_down", "contact:qdag_down,ddag_up"}));
   EXPECT_FALSE(unique.contains({"contact:q_up,d_up", "contact:qdag_up,ddag_up"})); // vanishes identically
-  EXPECT_THROW(static_cast<void>(required_psfs(4)), std::invalid_argument);
+  EXPECT_EQ(psfs.size(), 46u);
+  for (const int rank : {1, 5}) EXPECT_THROW(static_cast<void>(required_psfs(rank)), std::invalid_argument);
 }
 
 // All correlators that are omitted because they vanish do so in the model.
@@ -69,7 +70,7 @@ TEST(Correlators, OmittedContactsVanish) {
 
 TEST(Correlators, SignsOfOrderings) {
   const Correlator correlator{{"a", true}, {"n", false}, {"b", true}, {"c", true}, {"d", true}};
-  for (const auto &[names, sign] : orderings(correlator)) {
+  for (const auto &[names, sign, positions] : orderings(correlator)) {
     // Sort by exchanges of neighbours; the sign changes for two odd operators.
     auto list        = names;
     int expected     = 1;

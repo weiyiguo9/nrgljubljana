@@ -6,13 +6,21 @@ single-impurity Anderson model from partial spectral functions (PSFs), which
 real-frequency Keldysh formalism, at $T>0$, for real and complex matrices, in a magnetic
 field and away from particle-hole symmetry.
 
-The present version uses PSFs with one and two operators. It provides
+It provides
 
 - the correlators $G$, $F_L$, $F_R$, $I$ and the Hartree term $H$ for each spin;
 - the symmetric and the two asymmetric estimators of the self-energy;
-- the class $K_1$ of the vertex in all three channels;
-- the vertex up to the order $U^2$, as the bare vertex and $K_1$ at all frequencies that a mesh of $(\nu,\nu',\omega)$ needs, or
-  as their sum (`--dense-vertex`). The other terms of the vertex need PSFs with three and four operators.
+- the vertex as a sum of [classes](#vertex) at all frequencies that a mesh of $(\nu,\nu',\omega)$ needs, or as their sum (`--dense-vertex`).
+
+The classes depend on the number of operators in the PSFs:
+
+| `--operators` | Classes | Vertex | Formalism |
+| --- | --- | --- | --- |
+| 2 | $\Gamma_{\rm bare}$, $K_1$ | up to the order $U^2$ | Matsubara and Keldysh |
+| 3 | also $K_2$, $K_2'$ | up to the order $U^3$ | Matsubara |
+| 4 | also the core | complete | Matsubara |
+
+The Keldysh vertex contains $\Gamma_{\rm bare}$ and $K_1$ only, for each number of operators.
 
 ## Example
 
@@ -22,7 +30,15 @@ nrg-mpvertex --request psf.request
 nrg-mpvertex -j 4 1/psf.h5 2/psf.h5 3/psf.h5 4/psf.h5
 ```
 
-The first command writes the list of the required PSFs, the last one `mpvertex.h5`. The
+The first command writes the list of the required PSFs, the last one `mpvertex.h5`. For the complete vertex, one spin component and few frequencies:
+
+```sh
+nrg-mpvertex --request psf.request --operators 4 --spins uudd
+# run nrg for each z, then
+nrg-mpvertex -j 4 --formalism matsubara --spins uudd --matsubara-nu=-1,0 --matsubara-transfer 0,1 */psf.h5
+```
+
+The
 datasets are listed in [HDF5 output](../../docs/docs/hdf5-output.md#mpvertexh5).
 
 ## Usage
@@ -35,6 +51,7 @@ nrg-mpvertex --request FILE
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--request FILE` | | Write the list of the required PSFs and exit |
+| `--operators N` | | Use PSFs of up to `N` = 2, 3 or 4 operators. The default is 2 with `--request`, and otherwise the largest number in the files |
 | `--spins L` | `all` | [Spin components](#spin-components-and-frequencies) of the vertex, for example `uudd,uddu` |
 | `-o`, `--output FILE` | `mpvertex.h5` | Output file |
 | `--formalism NAME` | `both` | `matsubara`, `keldysh` or `both` |
@@ -72,6 +89,9 @@ takes a fraction of a second. Files with exact energies (`mpnrg_poles=true`) hav
 about 20 seconds or more; `--formalism matsubara` avoids this. A mesh from a file (`--mesh`) needs up to twice the time if it does not contain
 $-\omega$ for each $\omega$, because the responses to opposite frequencies and energies are calculated together.
 
+The PSFs of three and four operators are evaluated one after the other. Of the files, one at a time is in memory, and each is read twice. Distribute large PSFs
+over several files with the same $z$ if a file with all of them does not fit in memory.
+
 The request file has one PSF per line: the operators in the order of the trace, separated by white space. `#`
 starts a comment. A single operator requests its expectation value.
 
@@ -87,6 +107,23 @@ without a magnetic field $\Gamma_{\sigma\sigma\sigma\sigma}=\Gamma_{\sigma\sigma
 `--matsubara-nu 0,5` and `--matsubara-nu-prime 0` select $\nu=\pi T$ and $11\pi T$, and $\nu'=\pi T$. Negative integers select negative frequencies; write
 `--matsubara-nu=-1,0` with an equals sign.
 
+### Number of PSFs
+
+The request contains each required order of the operators. It omits a PSF only if charge or $S_z$ is not conserved or if it occurs twice.
+PSFs that follow from others by the adjoint or by a cyclic permutation are listed, because binned PSFs fulfil these relations only approximately.
+Several contacts $\lbrace q,d^\dagger\rbrace$, $\lbrace q,d\rbrace$ are multiples of the same operator ($n_\sigma$, $d^\dagger_\sigma d_{-\sigma}$, $d_\downarrow d_\uparrow$ and its adjoint). The
+last column is the number of PSFs that are different if such operators are identified.
+
+| `--spins` | 1 operator | 2 operators | 3 operators | 4 operators | Different (1, 2, 3, 4) |
+| --- | --- | --- | --- | --- | --- |
+| `all` | 4 | 42 | 384 | 576 | 2, 24, 192, 576 |
+| `uudd,uddu,dduu,duud` | 4 | 36 | 288 | 384 | 2, 22, 144, 384 |
+| `uudd` | 2 | 22 | 144 | 384 | 2, 22, 144, 384 |
+| `uddu` | 3 | 22 | 144 | 384 | 2, 22, 144, 384 |
+| `uuuu` | 3 | 19 | 48 | 96 | 2, 17, 24, 96 |
+
+The four components with opposite spins need the same 384 PSFs of four operators. For the core, one of them is as expensive as all four.
+
 ### Checks of the input
 
 The program stops if
@@ -97,11 +134,13 @@ The program stops if
   end at different energies, as they do with the default `mpnrg_emax`;
 - the interaction is not $H_{\rm int}=Un_\uparrow n_\downarrow$. The form $U(n_\uparrow-1/2)(n_\downarrow-1/2)$ defines different
   operators $q$;
-- a PSF is missing for some $z$, or present twice;
+- a PSF is missing for some $z$, or present twice. Use a smaller `--operators` to evaluate incomplete sets;
+- a PSF of three or four operators is marked as connected;
 - two files with the same $z$ have different values of the label `snapshot`;
 - the weights of a PSF do not add up to its total weight;
 - the sum rules $\lbrace d,d^\dagger\rbrace=1$, $\langle\lbrace q,d^\dagger\rbrace\rangle=\langle\lbrace d,q^\dagger\rbrace\rangle^*=H$ or
-  $\langle\lbrace q,q^\dagger\rbrace\rangle=UH$ are violated by more than the tolerance, in units of 1, $U$ and $U^2$.
+  $\langle\lbrace q,q^\dagger\rbrace\rangle=UH$ are violated by more than the tolerance, in units of 1, $U$ and $U^2$, or if the total weights of
+  $S[d,d^\dagger,R]$ and $S[d^\dagger,d,R]$ do not add up to that of $S[R]$, where $R$ is one or two further operators.
 
 It prints a warning if more than 0.001 of a PSF lies beyond the grid, or if a weight at zero energy becomes negative when the
 disconnected part is subtracted.
@@ -153,11 +192,13 @@ IFG in [Choosing a self-energy estimator](../../docs/docs/siam-self-energy.md), 
 ### Vertex
 
 The vertex $\Gamma(\omega_1,\omega_2,\omega_3,\omega_4)$ belongs to $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$; its legs have the spins
-$\sigma_1,\ldots,\sigma_4$. The output contains the six combinations that conserve $S_z$, or those selected with `--spins`. With PSFs of two operators (Eq. 133)
+$\sigma_1,\ldots,\sigma_4$. The output contains the six combinations that conserve $S_z$, or those selected with `--spins`. It is the sum (Eq. 140)
 
 $$
-\Gamma=\Gamma_{\rm bare}+K_1^t(\omega_t)+K_1^p(\omega_p)+K_1^a(\omega_a)+O(U^3),
+\Gamma=\Gamma_{\rm bare}+\sum_{r=t,p,a}\left[K_1^r(\omega_r)+K_2^r(\nu_r,\omega_r)+K_2'^r(\nu'_r,\omega_r)\right]+\Gamma_{\rm core}.
 $$
+
+The classes $K_1$, $K_2$ and $K_2'$, and the core begin with the orders $U^2$, $U^3$ and $U^4$. The first class is
 
 $$
 K_1^t=G[q_{12},q_{34}],\qquad K_1^p=G[q_{13},q_{24}],\qquad K_1^a=-G[q_{14},q_{23}],
@@ -173,6 +214,34 @@ defined by (Eq. 138)
 | `p` | $\nu$ | $-\nu'$ | $-\nu-\omega$ | $\nu'+\omega$ |
 | `a` | $\nu$ | $-\nu'$ | $\nu'+\omega$ | $-\nu-\omega$ |
 
+The other classes are connected correlators whose external legs are amputated. For a leg $i$ with the operator $x_i$ this is the linear combination
+(Eq. 118)
+
+$$
+G[\ldots,\bar{x}_i,\ldots]=G[\ldots,q_i,\ldots]-\Sigma(\omega_i)\thinspace G[\ldots,d_i,\ldots]
+$$
+
+with $q_i$ and $d_i$ replaced by their adjoints for the legs 2 and 4. $\Sigma$ is $\Sigma_L(i\omega_i)$ for the legs 1 and 3, and
+$\Sigma_R(-i\omega_i)$ for 2 and 4, as proposed after Eq. 141. Then (Eqs. 131, 132 and 139)
+
+$$
+K_2^t=G[\bar{x}_1,\bar{x}_2,q_{34}],\qquad K_2'^t=G[q_{12},\bar{x}_3,\bar{x}_4],
+$$
+
+$$
+K_2^p=-G[\bar{x}_1,\bar{x}_3,q_{24}],\qquad K_2'^p=G[q_{13},\bar{x}_2,\bar{x}_4],
+$$
+
+$$
+K_2^a=-G[\bar{x}_1,\bar{x}_4,q_{23}],\qquad K_2'^a=G[q_{14},\bar{x}_2,\bar{x}_3],
+$$
+
+$$
+\Gamma_{\rm core}=G[\bar{x}_1,\bar{x}_2,\bar{x}_3,\bar{x}_4].
+$$
+
+The arguments follow from the frequencies of the legs: $\nu_r=\omega_1$ in each channel, $\nu'_t=-\omega_4$ and $\nu'_p=\nu'_a=-\omega_2$.
+
 In the Keldysh formalism each of the 16 components is
 
 $$
@@ -184,17 +253,45 @@ $k_1+k_2+k_3+k_4$ and vanishes for an even sum.
 
 ### Size of the vertex
 
-Each term of the sum depends on one of the frequencies $\omega_t,\omega_p,\omega_a$ only. The program writes the terms:
-$K_1^r$ at each value of $\omega_r$ that occurs for the requested $\nu,\nu'$ and $\omega$. [HDF5 output](../../docs/docs/hdf5-output.md#mpvertexh5)
-shows how to add them. For 256 positive $\nu$ and 33 transfer frequencies this is 1.6 MB for both formalisms.
+Only the core depends on three frequencies. The program writes the classes: $K_1^r$, $K_2^r$ and $K_2'^r$ at each value of their arguments that occurs for
+the requested $\nu,\nu'$ and $\omega$, and the core for each $\omega$ as a matrix in $\nu$ and $\nu'$. [HDF5 output](../../docs/docs/hdf5-output.md#mpvertexh5)
+shows how to add them. For 256 positive $\nu$ and 33 transfer frequencies $K_1$ has 1.6 MB for both formalisms.
 
-`--dense-vertex` also writes $\Gamma$ itself, for all Keldysh components. With all six spin components the size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
+`--dense-vertex` also writes the sum of the classes that are present, for all Keldysh components. With all six spin components the size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
 Matsubara frequencies and 1.5 kB in the Keldysh formalism, 14 GB in this example. The program calculates and writes one matrix in
 $\nu$ and $\nu'$ at a time, so the memory does not depend on the number of transfer frequencies.
 
+### Correlators of three and four operators
+
+With the partial sums $\Omega_j=i(\omega_{p_1}+\ldots+\omega_{p_j})$ and the sign $\mathrm{sgn}(p)$ of the exchange of fermionic operators, the correlator of $l$ operators is
+([Kugler, Lee and von Delft](https://arxiv.org/abs/2101.00707), Eqs. 39 and 45)
+
+$$
+G=\sum_p\mathrm{sgn}(p)\int d\varepsilon_1\ldots d\varepsilon_{l-1}\thinspace S[O_{p_1},\ldots,O_{p_l}](\varepsilon_1,\ldots,\varepsilon_{l-1})
+\prod_{j=1}^{l-1}\frac{1}{\Omega_j-\varepsilon_j},
+$$
+
+where $\varepsilon_j$ is the energy of the state after $O_{p_j}$ minus that of the first state. If a bosonic partial sum $\Omega_j$ vanishes, the program combines the
+term with that of the cyclic permutation that begins with $O_{p_{j+1}}$, which contains the same states. With $f=\prod_{i\neq j}(\Omega_i-\varepsilon_i)^{-1}$ and
+$f'=\prod_{i\neq j}(\Omega_i-\varepsilon_i+\varepsilon_j)^{-1}$ the product is replaced by
+
+$$
+-\frac{1}{2}\left[\frac{f-f'}{\varepsilon_j}+(f+f')\frac{\tanh(\varepsilon_j/2T)}{\varepsilon_j}\right].
+$$
+
+It is a smooth function of $\varepsilon_j$. Its limit $\varepsilon_j\to0$ is the anomalous term (Eq. 46), so no energy has to be classified as zero.
+
+The disconnected parts are subtracted for each $z$ from the correlators, not from the PSFs. For $\delta$ functions of the frequencies and $\beta=1/T$ they are
+
+$$
+-\beta\thinspace\delta_{\omega_1+\omega_2,0}\thinspace G_{12}G_{34}+\beta\thinspace\delta_{\omega_1+\omega_4,0}\thinspace G_{14}G_{32}
+$$
+
+in $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$, and $-\beta\thinspace\delta_{\omega_C,0}\langle C\rangle G[d_a,d_c^\dagger]$ in $G[C,d_a,d_c^\dagger]$ with a contact $C$.
+
 ### Disconnected part and zero frequency
 
-$K_1$ contains the connected correlators. Unless the solver has done it, the program subtracts $\langle O_1\rangle\langle O_2\rangle$ from the PSFs at
+This section refers to correlators of two operators. $K_1$ contains the connected correlators. Unless the solver has done it, the program subtracts $\langle O_1\rangle\langle O_2\rangle$ from the PSFs at
 $\varepsilon=0$, before broadening and separately for each $z$. For the total Matsubara correlator this means
 $G_{\rm con}=G_{\rm tot}+\beta\delta_{\omega,0}\langle O_1\rangle\langle O_2\rangle$: the sign follows from the definition of $G$ above.
 
@@ -210,6 +307,47 @@ imaginary shift. $G(0)$ is the isothermal susceptibility.
 
 In the Keldysh formalism, transitions without change of energy contribute to $G^{22}$ only, as a peak with the width $\gamma$ at $\omega=0$. The
 retarded function at $\omega=0$ therefore differs from $G(0)$ if such transitions have weight.
+
+## Time and accuracy of the classes with three and four operators
+
+The time for one PSF of four operators is proportional to
+
+$$
+N F_3+P_{12}(F_{23}+F_0)+P_1F,
+$$
+
+with the number of peaks $N$, the numbers $P_{12}$ and $P_1$ of different $(\varepsilon_1,\varepsilon_2)$ and $\varepsilon_1$, and the number of points $F$ of the core for one spin component.
+$F_{23}$ and $F_3$ are the numbers of different $(\Omega_2,\Omega_3)$ and $\Omega_3$ among them, and $F_0$ is the number of points with $\Omega_2=0$. For three operators it is
+$NF_2+P_1F$. The sums over all PSFs and all $z$ are needed. For a synthetic PSF on a grid with 363 points per axis, the averages over the 24 orders of the operators are, on an
+Apple M4,
+
+| Bins | $\nu\times\nu'\times\omega$ | 1 thread | 4 threads | 384 PSFs, 4 threads |
+| --- | --- | --- | --- | --- |
+| $10^6$ | $1\times1\times1$ | 0.006 s | 0.002 s | 1 s |
+| $10^6$ | $4\times4\times1$ | 0.015 s | 0.005 s | 2 s |
+| $10^6$ | $32\times32\times1$ | 0.23 s | 0.07 s | 28 s |
+| $10^6$ | $32\times32\times5$ | 0.27 s | 0.09 s | 34 s |
+| $10^7$ | $1\times1\times1$ | 0.04 s | 0.02 s | 7 s |
+| $10^7$ | $4\times4\times1$ | 0.12 s | 0.05 s | 18 s |
+| $10^7$ | $32\times32\times1$ | 1.2 s | 0.37 s | 143 s |
+
+The input takes longer: a PSF with $10^7$ bins has 280 MB in the file and 0.5 GB in memory, and is read in 8 s. Few frequencies therefore reduce the time of the
+evaluation, but the number of PSFs determines the total time.
+
+The error from the bins decreases with the square of the distance of the grid points if each energy is distributed on its own. If $\varepsilon_2$ is instead the sum of the grid points of
+$\varepsilon_1$ and $\varepsilon_2-\varepsilon_1$, distributed between grid points once more, it is displaced by the distance of the grid points at $\varepsilon_1$. The order is the same only if
+this distance is smaller than $T$. For a small Anderson model at the energies 0.1 to 1, the largest relative error of the core is
+
+| $T$ | Bins | 16 per decade | 32 | 64 | 128 |
+| --- | --- | --- | --- | --- | --- |
+| 0.05 | independent | 0.0008 | 0.0003 | 0.0001 | 0.00003 |
+| 0.05 | sum | 0.008 | 0.002 | 0.0008 | 0.0001 |
+| $10^{-3}$ | independent | 0.006 | 0.001 | 0.0003 | 0.0001 |
+| $10^{-3}$ | sum | 2.5 | 0.06 | 0.02 | 0.005 |
+| $10^{-5}$ | independent | 0.005 | 0.0009 | 0.0002 | 0.0001 |
+| $10^{-5}$ | sum | 244 | 0.06 | 0.02 | 0.006 |
+
+If the two grid points nearly cancel, the error is proportional to $1/T$. A finer grid does not exclude this.
 
 ## Broadening
 
@@ -233,7 +371,8 @@ Broadening after the thermal factors violates the relation $\Sigma^K=\tanh(\omeg
 - `per-z` calculates the self-energies for each $z$, then averages them.
 
 The names are those of [Choosing a self-energy estimator](../../docs/docs/siam-self-energy.md#four-independent-choices). $K_1$ is linear in the PSFs and
-does not depend on the order.
+does not depend on the order. The amputation of $K_2$, $K_2'$ and the core contains the self-energies: `averaged` uses those of the averaged correlators for all $z$, and
+`per-z` averages the classes that were calculated with the self-energies of each $z$. The disconnected parts are those of each $z$ in both cases.
 
 ## Conditioning
 
@@ -243,13 +382,26 @@ condition numbers for each frequency, which are the factors that amplify relativ
 - `condition_G`: $\sum\lvert\text{terms}\rvert/\lvert G\rvert$ for the sum over the peaks;
 - `condition_Sigma_S`: $(\lvert H\rvert+\lvert I\rvert+\lvert F_LF_R/G\rvert)/\lvert\Sigma_S\rvert$.
 
-In the Keldysh formalism both refer to the retarded functions, with `per-z` to the largest value over $z$. A warning is printed if one of them exceeds 1000.
+In the Keldysh formalism both refer to the retarded functions, with `per-z` to the largest value over $z$.
+
+With PSFs of three or four operators there are two more:
+
+- `vertex_condition_G`: the largest `condition_G` at the frequencies of the legs, where the amputation divides by $G$;
+- `condition` in the group `vertex`, with the core: the sum of the absolute values of all contributions to $\Gamma$ divided by $\lvert\Gamma\rvert$, for each point. A
+  contribution is $\Gamma_{\rm bare}$, $K_1^r$, a disconnected part, or the term of one PSF with the factors of its amputation. It approaches 1 at large
+  frequencies and is largest at small ones: about 65 at low temperatures for a small Anderson model with a finite $G(i\omega\to0)$. If $G$ vanishes there, as in a
+  particle-hole symmetric model with a gap, it is proportional to $1/T$.
+
+A warning is printed if one of these numbers exceeds 1000.
 
 ## Tests
 
 `mpvertex_estimators` and `mpvertex_keldysh` (in `test/unit/mpvertex/`) compare the results with exact diagonalization of small Anderson models, among them
 the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_multipoint` does it for the
-Matsubara correlators of three and four operators. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
+Matsubara correlators of three and four operators. `mpvertex_four_point` compares the complete vertex for all spin
+components with the amputated connected correlator of exact diagonalization, $K_2$ and $K_2'$ with Eq. (120), and the Hubbard atom at half filling with the formulas of
+[Thunström et al.](https://doi.org/10.1103/PhysRevB.98.235107), Eqs. (2), (3), (6a), (10)–(12) and Table I. It also tests the orders in $U$, crossing symmetry, the limit of large
+$\nu'$ and the convergence with the density of the grid. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
 
 `mpnrg_three_stages` (`test/mpnrg/check_three_stages.py`) runs `nrg` for two $z$ with the request of the program and evaluates the two files.
 With `TEST_SCIENTIFIC=ON`, `scientific_mpnrg_vertex_*` compare $G$ on Matsubara frequencies with the FDM function of `nrg`, and test

@@ -47,6 +47,7 @@ using Correlator    = std::vector<Operator>;    // operators of the time-ordered
 struct Ordering {
   OperatorNames operators;
   int sign;
+  std::vector<std::size_t> positions; // p1, ..., pl, counted from 0
 };
 
 // All l! orderings, starting with that of the correlator.
@@ -55,7 +56,7 @@ struct Ordering {
   std::iota(permutation.begin(), permutation.end(), std::size_t{0});
   std::vector<Ordering> result;
   do {
-    Ordering ordering{{}, 1};
+    Ordering ordering{{}, 1, permutation};
     for (std::size_t i = 0; i < permutation.size(); i++) {
       const auto &op = correlator[permutation[i]];
       ordering.operators.push_back(op.name);
@@ -168,11 +169,48 @@ struct K1Correlator {
   return false;
 }
 
-inline constexpr int supported_rank = 2; // largest number of operators in a PSF that the evaluation can use
+// The class K_2^r(nu_r, omega_r) or, if 'primed', K_2'^r(nu'_r, omega_r): a sign times the connected correlator of the contact of two legs
+// with the other two legs, each amputated according to Eq. (118). Leg 1 has the frequency nu_r in all channels, so K_2 contains the
+// contact without leg 1. The signs are those of Eqs. (131) and (139) with zeta = -1.
+struct K2Correlator {
+  std::array<std::size_t, 2> contact, legs; // positions of the legs, from 0
+  double sign;
+};
 
-// All PSFs with at most 'rank' operators that the evaluation needs for the given spin components of the vertex, without repetitions, expectation values first.
-[[nodiscard]] inline std::vector<OperatorNames> required_psfs(const int rank = supported_rank, const Components &components = all_components) {
-  if (rank != 2) throw std::invalid_argument(fmt::format("The evaluation with PSFs of {} operators is not available, only with 2.", rank));
+[[nodiscard]] constexpr K2Correlator k2_correlator(const Channel channel, const bool primed) {
+  const auto pairs = k1_correlator(channel).pairs;
+  return {pairs[primed ? 0 : 1], pairs[primed ? 1 : 0], channel == Channel::t || primed ? 1.0 : -1.0};
+}
+
+// The operator of an external leg: d or, if 'composite', q.
+[[nodiscard]] inline Operator leg_operator(const Leg &leg, const bool composite) { return {composite ? q_id(leg) : d_id(leg), true}; }
+
+// Contact and legs of K_2. Bit i of 'composite' replaces d of the i-th leg by q. Empty if the contact is zero. All other correlators conserve
+// charge and spin, because the configurations do.
+[[nodiscard]] inline Correlator k2_operators(const K2Correlator &k2, const SpinConfiguration &spins, const unsigned composite) {
+  const auto a = vertex_leg(spins, k2.contact[0]), b = vertex_leg(spins, k2.contact[1]);
+  if (contact_vanishes(a, b)) return {};
+  Correlator result{{contact_id(a, b), false}};
+  for (unsigned i = 0; i < 2; i++) result.push_back(leg_operator(vertex_leg(spins, k2.legs[i]), ((composite >> i) & 1) != 0));
+  return result;
+}
+
+// The four legs of the core, Eq. (132), with the bits of 'composite' as above.
+[[nodiscard]] inline Correlator core_operators(const SpinConfiguration &spins, const unsigned composite) {
+  Correlator result;
+  for (unsigned i = 0; i < 4; i++) result.push_back(leg_operator(vertex_leg(spins, i), ((composite >> i) & 1) != 0));
+  return result;
+}
+
+// Largest number of operators in the PSFs of an evaluation: 2 for K_1, 3 also for K_2 and K_2', 4 for the complete vertex.
+inline constexpr int smallest_rank = 2, largest_rank = 4;
+
+// All PSFs with at most 'rank' operators that the evaluation needs for the given spin components of the vertex, without repetitions, in the
+// order of the number of operators. PSFs are not omitted if they follow from others by the adjoint or by a cyclic permutation, because the
+// solver fulfils these relations only approximately, or if they are multiples of each other, because the solver recognizes that.
+[[nodiscard]] inline std::vector<OperatorNames> required_psfs(const int rank = smallest_rank, const Components &components = all_components) {
+  if (rank < smallest_rank || rank > largest_rank)
+    throw std::invalid_argument(fmt::format("The largest number of operators in a PSF is {} to {}, not {}.", smallest_rank, largest_rank, rank));
   std::vector<OperatorNames> result;
   std::set<OperatorNames> known;
   const auto add = [&result, &known](const OperatorNames &names) {
@@ -190,13 +228,23 @@ inline constexpr int supported_rank = 2; // largest number of operators in a PSF
   for (const auto &correlator : correlators)
     for (const auto &op : correlator)
       if (has_expectation_value(op.name)) add({op.name});
+  if (rank >= 3)
+    for (const auto c : components)
+      for (const auto channel : all_channels)
+        for (const bool primed : {false, true})
+          for (unsigned composite = 0; composite < 4; composite++)
+            if (const auto correlator = k2_operators(k2_correlator(channel, primed), spin_configurations.at(c), composite); !correlator.empty())
+              correlators.push_back(correlator);
+  if (rank >= 4)
+    for (const auto c : components)
+      for (unsigned composite = 0; composite < 16; composite++) correlators.push_back(core_operators(spin_configurations.at(c), composite));
   for (const auto &correlator : correlators)
     for (const auto &ordering : orderings(correlator)) add(ordering.operators);
   return result;
 }
 
 // One PSF per line, operators in the order of the trace.
-inline void write_request(const std::string &path, const int rank = supported_rank, const Components &components = all_components) {
+inline void write_request(const std::string &path, const int rank = smallest_rank, const Components &components = all_components) {
   const auto psfs = required_psfs(rank, components);
   std::vector<std::string> spins;
   for (const auto c : components) spins.push_back(short_name(spin_configurations.at(c)));

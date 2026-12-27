@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,7 @@
 
 #include "../common/diagnostics.hpp"
 #include "../common/parallel.hpp"
+#include "four_point.hpp"
 #include "output.hpp"
 
 namespace {
@@ -33,10 +35,13 @@ using namespace NRG::Mpvertex;
 constexpr const char *usage = R"(Usage: nrg-mpvertex [options] FILE...
        nrg-mpvertex --request FILE
 
-Merges PSF files written by nrg with mpnrg=psf, for one or several z, and writes correlators, self-energies, the class K_1 of
-the vertex, and the terms of the vertex up to the order U^2 to an HDF5 file.
+Merges PSF files written by nrg with mpnrg=psf, for one or several z, and writes correlators, self-energies and the classes of
+the four-point vertex to an HDF5 file. PSFs of two operators give the vertex up to the order U^2 (the bare vertex and K_1),
+those of three operators K_2 and K_2', and those of four operators the core and thus the complete vertex. K_2, K_2' and the
+core are calculated for Matsubara frequencies only.
 
  --request FILE           write the list of the required PSFs and exit
+ --operators N            use PSFs of up to N = 2, 3 or 4 operators (with --request 2, otherwise the largest number in the files)
  --spins L                spin components of the vertex, comma-separated list of uudd, uddu, dduu, duud, uuuu and dddd (u = up,
                           d = down) for the legs 1 to 4, or all. It must be the same with --request. (all)
  -o, --output FILE        output file (mpvertex.h5)
@@ -150,6 +155,7 @@ struct Arguments {
   int verbosity = 0;
   Options options;
   std::vector<int> matsubara_nu, matsubara_nu_prime; // empty: -matsubara_vertex...matsubara_vertex-1, and as for nu
+  int operators = 0; // 0: from the input
   int matsubara_points = 64, matsubara_vertex = 16, keldysh_vertex = 20, per_decade = 20;
   std::vector<int> matsubara_transfer{0}, keldysh_transfer{0};
   double omega_min = 0.0, omega_max = 2.0, spacing = 0.0; // 0: derived from T
@@ -160,7 +166,7 @@ struct Arguments {
 Arguments parse(const int argc, char *argv[]) {
   enum Key { request = 256, formalism, merge, matsubara, matsubara_vertex, matsubara_transfer, omega_min, omega_max, per_decade, mesh, broadening,
              sigma, gamma, keldysh_vertex, keldysh_spacing, keldysh_transfer, channel, tolerance, dense_vertex,
-             spins, matsubara_nu, matsubara_nu_prime };
+             spins, matsubara_nu, matsubara_nu_prime, operators };
   const option long_options[] = {
     {"request", required_argument, nullptr, request},
     {"output", required_argument, nullptr, 'o'},
@@ -171,6 +177,7 @@ Arguments parse(const int argc, char *argv[]) {
     {"matsubara-transfer", required_argument, nullptr, matsubara_transfer},
     {"matsubara-nu", required_argument, nullptr, matsubara_nu},
     {"matsubara-nu-prime", required_argument, nullptr, matsubara_nu_prime},
+    {"operators", required_argument, nullptr, operators},
     {"spins", required_argument, nullptr, spins},
     {"omega-min", required_argument, nullptr, omega_min},
     {"omega-max", required_argument, nullptr, omega_max},
@@ -217,6 +224,7 @@ Arguments parse(const int argc, char *argv[]) {
       case matsubara_transfer: a.matsubara_transfer = integer_list(value, "--matsubara-transfer"); break;
       case matsubara_nu: a.matsubara_nu = increasing(integer_list(value, "--matsubara-nu")); break;
       case matsubara_nu_prime: a.matsubara_nu_prime = increasing(integer_list(value, "--matsubara-nu-prime")); break;
+      case operators: a.operators = smallest_rank + static_cast<int>(choose(value, "--operators", {"2", "3", "4"})); break;
       case spins: a.options.components = component_list(value); break;
       case omega_min: a.omega_min = positive(value, "--omega-min"); break;
       case omega_max: a.omega_max = positive(value, "--omega-max"); break;
@@ -267,9 +275,47 @@ NRG::mpnrg::PsfFile read_file(const std::string &name) {
   }
 }
 
+// The PSFs of more than two operators, from one file after the other.
+PsfSource source_of(const PsfSet &set) {
+  return [&set](const auto &use) {
+    std::set<std::string> names;
+    for (const auto &twist : set.twists)
+      for (const auto &item : twist.large_entries) names.insert(item.second.file);
+    for (const auto &name : names) {
+      auto file = read_file(name);
+      for (auto &entry : file.entries) {
+        if (entry.operators.size() > 2) use(file.z, entry);
+        entry = {}; // releases the memory
+      }
+    }
+  };
+}
+
+void report_condition_of_vertex(const FormalismResult &result) {
+  constexpr double limit = 1e3; // as above
+  if (!(result.condition_G <= limit))
+    std::cerr << fmt::format("nrg-mpvertex: warning: Matsubara: G is ill-conditioned at the frequency of a leg of the vertex, {:.3g}\n",
+                             result.condition_G);
+  std::size_t bad = 0, all = 0;
+  double worst = 0.0;
+  for (std::size_t w = 0; w < result.mesh.transfer.size(); w++) {
+    const VertexSlice slice(result, w);
+    for (const auto c : result.components) {
+      const auto condition = slice.condition(c);
+      for (::Eigen::Index i = 0; i < condition.size(); i++) {
+        all++;
+        if (!(condition(i) <= limit)) bad++;
+        if (!(condition(i) <= worst)) worst = condition(i);
+      }
+    }
+  }
+  if (bad > 0)
+    std::cerr << fmt::format("nrg-mpvertex: warning: Matsubara: the vertex is ill-conditioned at {} of {} points, up to {:.3g}\n", bad, all, worst);
+}
+
 void run(Arguments a) {
   if (!a.request.empty()) {
-    write_request(a.request, supported_rank, a.options.components);
+    write_request(a.request, a.operators == 0 ? smallest_rank : a.operators, a.options.components);
     return;
   }
   PsfMerger merger;
@@ -280,6 +326,8 @@ void run(Arguments a) {
     merger.add(name, read_file(name));
   }
   const auto set = merger.finish();
+  if (a.operators == 0) a.operators = std::clamp(rank(set), smallest_rank, largest_rank);
+  require_psfs(set, required_psfs(a.operators, a.options.components));
   const Spectra spectra(set, a.options);
   const double T = spectra.T();
   if (a.omega_min == 0.0) a.omega_min = T / 10.0;
@@ -294,6 +342,7 @@ void run(Arguments a) {
   setting("sum_rule_tolerance", a.options.sum_rule_tolerance);
   std::vector<std::string> spins;
   for (const auto c : a.options.components) spins.push_back(short_name(spin_configurations[c]));
+  setting("operators", a.operators);
   setting("spins", fmt::format("{}", fmt::join(spins, ",")));
   if (a.keldysh) {
     setting("broadening", a.broadening.kernel == Broadening::Kernel::log_gaussian ? "log-gaussian" : "lorentzian");
@@ -328,6 +377,10 @@ void run(Arguments a) {
     const auto nu_prime = a.matsubara_nu_prime.empty() ? nu : a.matsubara_nu_prime;
     contents.matsubara  = evaluate_matsubara(spectra, a.matsubara_points, matsubara_vertex_mesh(T, nu, nu_prime, a.matsubara_transfer, a.channel));
     report_condition(*contents.matsubara, "Matsubara");
+    if (a.operators > 2 && contents.matsubara->has_vertex()) {
+      add_four_point_classes(*contents.matsubara, set, spectra, source_of(set), a.operators);
+      report_condition_of_vertex(*contents.matsubara);
+    }
   }
   if (a.keldysh) {
     const auto mesh  = a.mesh_file.empty() ? logarithmic_mesh(a.omega_min, a.omega_max, a.per_decade) : read_mesh(a.mesh_file);

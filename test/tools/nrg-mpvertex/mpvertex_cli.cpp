@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "../../unit/mpvertex/small_siam.hpp"
+#include "../../unit/mpvertex/exact_vertex.hpp"
 
 namespace {
 using NRG::mpnrg::LogGrid;
@@ -208,6 +208,78 @@ TEST_F(Program, SelectedComponents) {
   EXPECT_FALSE(file.exist("/matsubara/K1/p/down,down,up,up"));
 }
 
+// PSFs of up to three and four operators for two z and a few frequencies. The classes in the file add up to the vertex.
+TEST_F(Program, LargerPsfs) {
+  const auto small = SmallSiam::generic_model(0.4, 0.05, true, 1);
+  auto small_2     = small;
+  small_2.h[0](1, 1) += 0.1;
+  const std::string spins   = "up,up,down,down",
+                    options = " --spins uudd --merge per-z --matsubara 2 --matsubara-nu=-1,0 --matsubara-nu-prime 0,2 --matsubara-transfer 0,1 ";
+  Complex value             = 0.0; // of the vertex
+  for (const int operators : {3, 4}) {
+    ASSERT_EQ(run("--request mpvertex_large.request --spins uudd --operators " + std::to_string(operators)), 0) << contents("mpvertex.err");
+    const auto large = read_request("mpvertex_large.request");
+    EXPECT_EQ(large.size(), operators == 3 ? 168u : 552u);
+    write_psf_file("mpvertex_large_2.h5", Solution(small_2).psf_file(large, 0.5));
+    auto first = Solution(small).psf_file(large, 1.0), second = first;
+    first.entries.resize(100);
+    second.entries.erase(second.entries.begin(), second.entries.begin() + 100);
+    write_psf_file("mpvertex_large_1a.h5", first);
+    write_psf_file("mpvertex_large_1b.h5", second);
+    const std::string files = "mpvertex_large_1b.h5 mpvertex_large_2.h5 mpvertex_large_1a.h5";
+    ASSERT_EQ(run("--dense-vertex -j 2" + options + files), 0) << contents("mpvertex.err");
+    EXPECT_EQ(contents("mpvertex.err"), "");
+    const std::string classes = operators == 3 ? "bare + K1 + K2 + K2_prime" : "bare + K1 + K2 + K2_prime + core";
+    EXPECT_NE(contents("mpvertex.out").find("Matsubara vertex: " + classes + " for the spins " + spins), std::string::npos)
+       << contents("mpvertex.out");
+    EXPECT_NE(contents("mpvertex.out").find("Keldysh vertex: bare + K1 for the spins " + spins), std::string::npos) << contents("mpvertex.out");
+    const H5Easy::File file("mpvertex.h5", H5Easy::File::ReadOnly);
+    EXPECT_EQ(file.getDataSet("/matsubara/vertex/classes").read<std::vector<std::string>>().size(), operators == 3 ? 4u : 5u);
+    EXPECT_EQ(file.getDataSet("/keldysh/vertex/classes").read<std::vector<std::string>>().size(), 2u);
+    EXPECT_FALSE(file.exist("/matsubara/vertex/K2/t/up,down,down,up"));
+    EXPECT_EQ(file.exist("/matsubara/vertex/core"), operators == 4);
+    EXPECT_GE(H5Easy::load<std::vector<double>>(file, "/diagnostics/vertex_condition_G").at(0), 1.0);
+    // nu = pi T, nu' = 5 pi T, omega = 2 pi T in the channel t
+    const auto position = [&file](const std::string &name, const double x) {
+      const auto values = H5Easy::load<std::vector<double>>(file, "/matsubara/vertex/" + name);
+      const auto it     = std::find_if(values.begin(), values.end(), [x](const double y) { return std::abs(x - y) < 1e-10; });
+      EXPECT_NE(it, values.end()) << name << ' ' << x;
+      return static_cast<Eigen::Index>(it - values.begin());
+    };
+    const double unit = H5Easy::load<std::vector<double>>(file, "/matsubara/vertex/unit").at(0);
+    const std::array<int, 4> legs{1, -3, 7, -5};
+    Complex sum = 0.4;
+    for (const std::string r : {"t", "p", "a"}) {
+      const int transfer = -(legs[0] + legs[r == "t" ? 1 : r == "p" ? 2 : 3]), nu_prime = r == "t" ? -legs[3] : -legs[1];
+      const auto column = position("transfer/" + r, transfer * unit);
+      sum += load(file, "/matsubara/vertex/K1/" + r + "/" + spins)(column, 0);
+      sum += load(file, "/matsubara/vertex/K2/" + r + "/" + spins)(position("nu", legs[0] * unit), column);
+      sum += load(file, "/matsubara/vertex/K2_prime/" + r + "/" + spins)(position("nu_prime/" + r, nu_prime * unit), column);
+    }
+    if (operators == 4) sum += load(file, "/matsubara/vertex/core/1/" + spins)(1, 1);
+    value = load(file, "/matsubara/vertex/1/" + spins)(1, 1);
+    EXPECT_LT(std::abs(value - sum), 1e-13);
+  }
+  // per-z averages the vertices.
+  Complex expected = 0.0;
+  for (const auto &m : {small, small_2}) {
+    const Solution solution(m);
+    expected += 0.5
+       * SmallSiam::ExactFunctions(solution, m.T)
+            .vertex({SmallSiam::Spin::up, SmallSiam::Spin::up, SmallSiam::Spin::down, SmallSiam::Spin::down}, {1, -3, 7, -5});
+  }
+  EXPECT_LT(std::abs(value - expected), 1e-10);
+  // A smaller level ignores the larger PSFs, and a larger one than in the files or other spins are errors.
+  std::filesystem::remove("mpvertex.h5");
+  const std::string files = "mpvertex_large_1b.h5 mpvertex_large_2.h5 mpvertex_large_1a.h5";
+  ASSERT_EQ(run("--operators 2" + options + files), 0) << contents("mpvertex.err");
+  EXPECT_NE(contents("mpvertex.out").find("Matsubara vertex: bare + K1 for"), std::string::npos) << contents("mpvertex.out");
+  for (const std::string &wrong : {"--spins uuuu " + files, std::string("--operators 3 --spins uudd mpvertex_1a.h5 mpvertex_1b.h5")}) {
+    EXPECT_NE(run(wrong), 0);
+    EXPECT_NE(contents("mpvertex.err").find("missing"), std::string::npos) << contents("mpvertex.err");
+  }
+}
+
 TEST_F(Program, Rejects) {
   const auto rejected = [](const std::string &arguments, const std::string &message) {
     EXPECT_NE(run(arguments), 0) << arguments;
@@ -225,6 +297,7 @@ TEST_F(Program, Rejects) {
   rejected("--matsubara-transfer 1,,2 mpvertex_2.h5", "--matsubara-transfer");
   rejected("--spins uudd,uddd mpvertex_2.h5", "--spins");
   rejected("--spins , mpvertex_2.h5", "--spins");
+  rejected("--operators 5 mpvertex_2.h5", "--operators");
   rejected("--matsubara-nu 1,1 mpvertex_2.h5", "--matsubara-nu");
   rejected("--output mpvertex_2.h5 mpvertex_2.h5", "input");
 }

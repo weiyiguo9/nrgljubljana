@@ -258,8 +258,8 @@ nrg-mpvertex 1/psf.h5 2/psf.h5 3/psf.h5 4/psf.h5
 ```
 
 The first command writes the list of the partial spectral functions that `nrg` has to calculate with `mpnrg=psf`. The second one merges the results of
-several $z$ and calculates the self-energies, the class $K_1$ of the four-point vertex, and the vertex up to the order $U^2$, on Matsubara and on
-real (Keldysh) frequencies. The output is [`mpvertex.h5`](hdf5-output.md#mpvertexh5). The
+several $z$ and calculates the self-energies and the four-point vertex up to the order $U^2$, on Matsubara and on real (Keldysh) frequencies. With
+`--operators 4` for the request, the list contains also the functions of three and four operators for the complete vertex on Matsubara frequencies. The output is [`mpvertex.h5`](hdf5-output.md#mpvertexh5). The
 [guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md) has the options, the definitions and the broadening.
 
 ## Tables

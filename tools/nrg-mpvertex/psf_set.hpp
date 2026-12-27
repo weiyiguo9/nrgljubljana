@@ -28,11 +28,19 @@ using mpnrg::PsfFile;
 
 inline constexpr double same_z = 1e-9; // twists closer than this are the same
 
+// What is kept of a PSF with three or four operators. Its peaks are read again when they are evaluated.
+struct PsfSummary {
+  Complex total_weight    = 0.0;
+  double clamped_fraction = 0.0; // see detail::clamped_fraction()
+  std::string file;
+};
+
 // All PSFs of one twist.
 struct Twist {
   double z = 0;
   std::string snapshot; // fingerprint of the calculation, if the files have one
-  std::map<OperatorNames, PsfEntry> entries;
+  std::map<OperatorNames, PsfEntry> entries;         // one and two operators
+  std::map<OperatorNames, PsfSummary> large_entries; // three and four operators
 
   [[nodiscard]] const PsfEntry &at(const OperatorNames &names) const {
     const auto it = entries.find(names);
@@ -40,6 +48,7 @@ struct Twist {
     return it->second;
   }
   [[nodiscard]] Complex expectation_value(const std::string &name) const { return at({name}).weights.front(); }
+  [[nodiscard]] bool contains(const OperatorNames &names) const { return entries.contains(names) || large_entries.contains(names); }
 };
 
 struct PsfSet {
@@ -81,9 +90,19 @@ inline void check_sum(const PsfEntry &entry, const std::string &name) {
     throw std::runtime_error(fmt::format("{}: the weights of ({}) do not add up to the total weight.", name, fmt::join(entry.operators, " ")));
 }
 
+// Largest weight of an axis outside the grid, relative to the sum of the absolute weights.
+[[nodiscard]] inline double clamped_fraction(const PsfEntry &entry) {
+  double total = 0.0, largest = 0.0;
+  for (const auto &w : entry.weights) total += std::abs(w);
+  for (const auto &w : entry.clamped_weight)
+    if (std::abs(w) > 0.0) largest = std::max(largest, std::abs(w) / total);
+  return largest;
+}
+
 } // namespace detail
 
 // Merges the files one after the other, so that only one of them has to be in memory besides the result. The peaks are moved, not copied.
+// Of PSFs with more than two operators only a summary is kept.
 class PsfMerger {
  public:
   void add(const std::string &name, PsfFile file) {
@@ -118,7 +137,7 @@ class PsfMerger {
     }
 
     auto twist = std::find_if(set_.twists.begin(), set_.twists.end(), [z = file.z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
-    if (twist == set_.twists.end()) twist = set_.twists.insert(set_.twists.end(), Twist{file.z, "", {}});
+    if (twist == set_.twists.end()) twist = set_.twists.insert(set_.twists.end(), Twist{file.z, "", {}, {}});
     if (const auto it = file.strings.find("snapshot"); it != file.strings.end()) {
       if (!twist->snapshot.empty() && twist->snapshot != it->second)
         throw std::runtime_error(fmt::format("{} belongs to another calculation (snapshot) than the other files with z={}.", name, file.z));
@@ -126,11 +145,13 @@ class PsfMerger {
     }
     for (auto &entry : entries) {
       detail::check_sum(entry, name);
-      const auto [it, inserted] = twist->entries.try_emplace(entry.operators);
-      if (!inserted)
-        throw std::runtime_error(
-          fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(entry.operators, " "), file.z));
-      it->second = std::move(entry);
+      const auto names = entry.operators;
+      if (twist->contains(names))
+        throw std::runtime_error(fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(names, " "), file.z));
+      if (names.size() <= 2)
+        twist->entries.emplace(names, std::move(entry));
+      else
+        twist->large_entries.emplace(names, PsfSummary{entry.total_weight, detail::clamped_fraction(entry), name});
     }
   }
 
@@ -163,13 +184,27 @@ class PsfMerger {
   return merger.finish();
 }
 
+// Number of operators in the largest PSF.
+[[nodiscard]] inline int rank(const PsfSet &set) {
+  std::size_t largest = 0;
+  for (const auto &twist : set.twists) {
+    for (const auto &item : twist.entries) largest = std::max(largest, item.first.size());
+    for (const auto &item : twist.large_entries) largest = std::max(largest, item.first.size());
+  }
+  return static_cast<int>(largest);
+}
+
 // Throws an exception that lists all missing PSFs.
 inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &required) {
   std::string missing;
   for (const auto &twist : set.twists)
     for (const auto &names : required)
-      if (!twist.entries.contains(names)) missing += fmt::format("\n  z={}: {}", twist.z, fmt::join(names, " "));
-  if (!missing.empty()) throw std::runtime_error("PSFs are missing (nrg-mpvertex --request writes the list of all that are needed; the options that select parts of the vertex must be the same as there):" + missing);
+      if (!twist.contains(names)) missing += fmt::format("\n  z={}: {}", twist.z, fmt::join(names, " "));
+  if (!missing.empty())
+    throw std::runtime_error(
+       "PSFs are missing (nrg-mpvertex --request writes the list of all that are needed, with the same --operators and "
+       "--spins; a smaller number of --operators evaluates only a part of the vertex):"
+       + missing);
 }
 
 // Twists that are equally weighted in the average must be equally spaced, modulo 1.
@@ -180,6 +215,29 @@ inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &re
     if (std::abs(next - twists[i].z - 1.0 / count) > 1e-6) return false;
   }
   return true;
+}
+
+// The anticommutator {d_s, d^dag_s} = 1 at the beginning of a trace: the total weights of S[d_s, d^dag_s, R] and S[d^dag_s, d_s, R] add up
+// to that of S[R], if all three are present. It tests the normalization of the PSFs with three and four operators, in units of U^n for n
+// operators q in R.
+[[nodiscard]] inline double large_sum_rule_residual(const Twist &twist, const double U) {
+  double residual = 0.0;
+  for (const auto &[names, summary] : twist.large_entries)
+    for (const auto spin : both_spins) {
+      const auto d = d_id({spin, false}), ddag = d_id({spin, true});
+      if (names[0] != d || names[1] != ddag) continue;
+      const OperatorNames rest(names.begin() + 2, names.end());
+      OperatorNames exchanged = names;
+      std::swap(exchanged[0], exchanged[1]);
+      const auto other     = twist.large_entries.find(exchanged);
+      const auto remainder = twist.entries.find(rest);
+      if (other == twist.large_entries.end() || remainder == twist.entries.end()) continue;
+      const double deviation = std::abs(summary.total_weight + other->second.total_weight - remainder->second.total_weight);
+      const auto composite   = std::count_if(rest.begin(), rest.end(), [](const std::string &name) { return !name.starts_with("d"); });
+      const double scale     = std::pow(std::abs(U), static_cast<double>(composite));
+      if (deviation > 0.0) residual = std::max(residual, scale > 0.0 ? deviation / scale : deviation);
+    }
+  return residual;
 }
 
 // Largest deviation from the equal-time anticommutators {d,d^dag} = 1, {q,d^dag}, {d,q^dag} = contact, {q,q^dag} = U^2 n = U contact,
@@ -201,7 +259,7 @@ inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &re
     compare(c.F_R, std::conj(hartree), std::abs(U));
     compare(c.I, U * hartree, U * U);
   }
-  return residual;
+  return std::max(residual, large_sum_rule_residual(twist, U));
 }
 
 } // namespace NRG::Mpvertex

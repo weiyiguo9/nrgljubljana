@@ -153,14 +153,19 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 | `<f>/<s>/{condition_G,condition_Sigma_S}` | Condition numbers, one per fermionic frequency |
 | `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins, or if they were not selected with `--spins`. |
 | `<f>/vertex/channel` | Parametrization `t`, `p` or `a` |
-| `<f>/vertex/classes`, `<f>/vertex/spins` | Names of the classes, `bare` and `K1`, that the vertex contains, and of its spin components. They are the same for all components in the file. |
+| `diagnostics/vertex_condition_G` | Largest condition number of $G$ at the frequencies of the legs; only with $K_2$ |
+| `<f>/vertex/classes`, `<f>/vertex/spins` | Names of the classes that the vertex contains, from `bare`, `K1`, `K2`, `K2_prime` and `core`, and of its spin components. They are the same for all components in the file. |
 | `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ and transfer frequencies $\omega$ |
-| `<f>/vertex/nu_prime/<r>` | Frequencies $\nu'$, for the channel `<r>` of the parametrization |
+| `<f>/vertex/nu_prime/<r>` | For the channel `<r>` of the parametrization, the frequencies $\nu'$. For the others, only with $K_2'$, the values of $\nu'_r$ that occur for the frequencies $\nu,\nu',\omega$, in increasing order |
 | `<f>/vertex/unit` | All frequencies in `vertex` are integer multiples of this energy: $\pi T$, or the spacing |
 | `<f>/vertex/bare/<spins>` | $\Gamma_{\rm bare}$ without the Keldysh factor $1/2$ |
 | `<f>/vertex/transfer/<r>` | The values of $\omega_r$ that occur for the frequencies $\nu,\nu',\omega$, in increasing order |
 | `<f>/vertex/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per element of `transfer/<r>`. Missing if it vanishes for these spins. |
-| `matsubara/vertex/<n>/<spins>` | Only with `--dense-vertex`: $\Gamma$ including $\Gamma_{\rm bare}$, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
+| `matsubara/vertex/K2/<r>/<spins>` | $K_2^r(\nu_r,\omega_r)$; rows `nu`, columns `transfer/<r>`. Missing if it vanishes for these spins. |
+| `matsubara/vertex/K2_prime/<r>/<spins>` | $K_2'^r(\nu'_r,\omega_r)$; rows `nu_prime/<r>`, columns `transfer/<r>`. Missing if it vanishes for these spins. |
+| `matsubara/vertex/core/<n>/<spins>` | The core for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
+| `matsubara/vertex/condition/<n>/<spins>` | Condition number of $\Gamma$ for the same points |
+| `matsubara/vertex/<n>/<spins>` | Only with `--dense-vertex`: $\Gamma$, the sum of the classes in `classes`, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
 | `keldysh/vertex/<n>/<spins>/<k>` | The same for the Keldysh component `<k>`, `1111` to `2222` |
 
 Except for the frequencies, `hartree`, `bare`, `diagnostics`, `meta` and the condition numbers all values are complex. They are stored
@@ -184,10 +189,17 @@ def vertex(file, spins, n):  # Matsubara frequencies; rows nu, columns nu'
     nu, nu_prime = integers("nu")[:, None], integers("nu_prime/t")[None, :]
     legs = np.broadcast_arrays(nu, -nu - omega, nu_prime + omega, -nu_prime)
     result = np.full(legs[0].shape, g[f"bare/{spins}"][0], dtype=complex)
+    table = lambda name: g[name][()] + 1j * g[name + "-imag"][()]
     for r, second in dict(t=1, p=2, a=3).items():  # omega_r = -(omega_1 + omega_second)
+        column = np.searchsorted(integers(f"transfer/{r}"), -(legs[0] + legs[second]))
         if f"K1/{r}/{spins}" in g:
-            k1 = g[f"K1/{r}/{spins}"][:, 0] + 1j * g[f"K1/{r}/{spins}-imag"][:, 0]
-            result += k1[np.searchsorted(integers(f"transfer/{r}"), -(legs[0] + legs[second]))]
+            result += table(f"K1/{r}/{spins}")[column, 0]
+        if f"K2/{r}/{spins}" in g:
+            row = np.searchsorted(integers(f"nu_prime/{r}"), -legs[3 if r == "t" else 1])
+            result += table(f"K2/{r}/{spins}")[np.arange(len(nu))[:, None], column]
+            result += table(f"K2_prime/{r}/{spins}")[row, column]
+    if "core" in g:
+        result += table(f"core/{n}/{spins}")
     return result
 
 with h5py.File("mpvertex.h5") as f:

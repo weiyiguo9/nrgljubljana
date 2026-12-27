@@ -1,4 +1,5 @@
-// evaluation.hpp - evaluates all quantities of the two-point level from a set of PSFs
+// evaluation.hpp - evaluates all quantities that need PSFs of one and two operators only, and adds up the vertex. See four_point.hpp for the
+// classes with three and four operators.
 
 #ifndef _nrg_mpvertex_evaluation_hpp_
 #define _nrg_mpvertex_evaluation_hpp_
@@ -44,6 +45,12 @@ struct SpinResult {
   std::vector<double> condition_G, condition_symmetric;      // the largest over z for Merge::per_z
 };
 
+// Values of a class of the vertex and, for each of them, the sum of the absolute values of all contributions.
+struct ClassTable {
+  ::Eigen::MatrixXcd value;
+  ::Eigen::MatrixXd magnitude;
+};
+
 struct FormalismResult {
   bool keldysh = false;
   Components components;                             // spin components of the vertex; the others are absent from all maps below
@@ -53,11 +60,18 @@ struct FormalismResult {
   std::map<std::pair<Channel, std::size_t>, std::vector<Block>> k1; // [channel, position in spin_configurations][frequency]
   double U = 0.0;
 
-  // The vertex in factorized form: K_1^r at all frequencies omega_r that occur for the points (nu, nu', omega) of the mesh. VertexSlice adds up
-  // the terms. Empty if the mesh is empty.
+  // The vertex in factorized form: each class at all values of its arguments that occur for the points (nu, nu', omega) of the mesh.
+  // VertexSlice adds up the terms. Empty if the mesh is empty.
   VertexMesh mesh;
   std::array<std::vector<int>, 3> transfer; // [channel] -> omega_r in lattice units, in increasing order
   std::map<std::pair<Channel, std::size_t>, std::vector<Block>> vertex_k1; // [channel, position in spin_configurations][position in 'transfer']
+
+  // Classes from PSFs of more than two operators, on Matsubara frequencies only, see four_point.hpp
+  int rank = 2; // largest number of operators in the PSFs, the same for all components: 3 with K_2 and K_2', 4 also with the core
+  std::array<std::vector<int>, 3> nu_prime;                                // [channel] -> nu'_r in lattice units, in increasing order
+  std::map<std::pair<Channel, std::size_t>, std::array<ClassTable, 2>> k2; // K_2^r and K_2'^r, rows nu or nu'_r, columns omega_r
+  std::vector<std::map<std::size_t, ClassTable>> core;                     // [position in mesh.transfer][component], rows nu, columns nu'
+  double condition_G = 1.0;                                                // the largest at the frequencies of the legs of these classes
 
   [[nodiscard]] bool has_vertex() const { return !mesh.fermionic.empty() && !mesh.fermionic_prime.empty() && !mesh.transfer.empty(); }
 };
@@ -77,64 +91,124 @@ struct FormalismResult {
   return result;
 }
 
-// The frequencies omega_r of the channel r at all points of the mesh.
-[[nodiscard]] inline std::vector<int> transfer_frequencies(const Channel r, const VertexMesh &mesh) {
-  // omega_r is a linear function of nu, nu' and omega.
+// The values of a linear function of nu, nu' and omega at all points of the mesh.
+template <typename F> [[nodiscard]] std::vector<int> values_on_mesh(const VertexMesh &mesh, F &&function) {
   const auto scaled = [](std::vector<int> values, const int factor) {
     for (auto &value : values) value *= factor;
     return values;
   };
-  const auto coefficient = [r, &mesh](const int nu, const int nu_prime, const int omega) {
-    return transfer_frequency(r, leg_frequencies(mesh.channel, nu, nu_prime, omega));
-  };
-  return distinct_sums(distinct_sums(scaled(mesh.fermionic, coefficient(1, 0, 0)), scaled(mesh.fermionic_prime, coefficient(0, 1, 0))),
-                       scaled(mesh.transfer, coefficient(0, 0, 1)));
+  return distinct_sums(distinct_sums(scaled(mesh.fermionic, function(1, 0, 0)), scaled(mesh.fermionic_prime, function(0, 1, 0))),
+                       scaled(mesh.transfer, function(0, 0, 1)));
 }
 
-// The vertex to the order U^2 at one transfer frequency of the mesh, Eq. (133):
-//   Gamma = Gamma_bare + K_1^t(omega_t) + K_1^p(omega_p) + K_1^a(omega_a).
+// The frequencies omega_r and nu'_r of the channel r at all points of the mesh. nu_r is nu in all channels.
+[[nodiscard]] inline std::vector<int> transfer_frequencies(const Channel r, const VertexMesh &mesh) {
+  return values_on_mesh(mesh, [r, &mesh](const int nu, const int nu_prime, const int omega) {
+    return transfer_frequency(r, leg_frequencies(mesh.channel, nu, nu_prime, omega));
+  });
+}
+[[nodiscard]] inline std::vector<int> nu_prime_frequencies(const Channel r, const VertexMesh &mesh) {
+  return values_on_mesh(mesh, [r, &mesh](const int nu, const int nu_prime, const int omega) {
+    return nu_prime_frequency(r, leg_frequencies(mesh.channel, nu, nu_prime, omega));
+  });
+}
+
+// The vertex at one transfer frequency of the mesh, the sum of the classes that the result contains, Eq. (140):
+//   Gamma = Gamma_bare + sum_r [K_1^r(omega_r) + K_2^r(nu_r, omega_r) + K_2'^r(nu'_r, omega_r)] + core.
 class VertexSlice {
  public:
   using Table = ::Eigen::MatrixXcd; // rows nu, columns nu'
 
-  VertexSlice(const FormalismResult &result, const std::size_t transfer) : result_(result) {
+  VertexSlice(const FormalismResult &result, const std::size_t transfer) : result_(result), transfer_(transfer) {
     const auto &mesh = result.mesh;
     const int omega  = mesh.transfer.at(transfer);
-    const auto rows = static_cast<::Eigen::Index>(mesh.fermionic.size()), columns = static_cast<::Eigen::Index>(mesh.fermionic_prime.size());
     for (const auto r : all_channels) {
-      const auto &frequencies = result.transfer[static_cast<std::size_t>(r)];
-      const int smallest      = frequencies.front();
-      std::vector<int> position(static_cast<std::size_t>(frequencies.back() - smallest) + 1, -1);
-      for (std::size_t i = 0; i < frequencies.size(); i++) position[static_cast<std::size_t>(frequencies[i] - smallest)] = static_cast<int>(i);
-      auto &table = positions_[static_cast<std::size_t>(r)];
-      table.resize(rows, columns);
-      for (::Eigen::Index j = 0; j < columns; j++)
-        for (::Eigen::Index i = 0; i < rows; i++) {
-          const auto legs = leg_frequencies(mesh.channel, mesh.fermionic[static_cast<std::size_t>(i)], mesh.fermionic_prime[static_cast<std::size_t>(j)], omega);
-          table(i, j)     = position[static_cast<std::size_t>(transfer_frequency(r, legs) - smallest)];
-        }
+      const auto index           = static_cast<std::size_t>(r);
+      transfer_positions_[index] = positions(result.transfer[index], omega, [r](const LegFrequencies &legs) { return transfer_frequency(r, legs); });
+      if (result.rank >= 3)
+        nu_prime_positions_[index] =
+           positions(result.nu_prime[index], omega, [r](const LegFrequencies &legs) { return nu_prime_frequency(r, legs); });
     }
   }
 
   // One spin configuration and one Keldysh component, or the only component {0, 0, 0, 0} in the Matsubara formalism.
   [[nodiscard]] Table operator()(const std::size_t configuration, const LegIndices &k) const {
+    Table sum = constant(configuration, k);
+    add_k1(configuration, k, [&sum](const ::Eigen::Index i, const Complex value) { sum(i) += value; });
+    for_each_class(configuration,
+                   [&sum](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position) { sum(i) += table.value(position); });
+    return sum;
+  }
+
+  // Sum of the absolute values of all contributions divided by the absolute value of the vertex, on Matsubara frequencies. Contributions are
+  // the bare vertex, K_1^r and, for the other classes, each product of a PSF, evaluated at the frequencies, and the factors of its amputation.
+  [[nodiscard]] ::Eigen::MatrixXd condition(const std::size_t configuration) const {
+    const LegIndices k{0, 0, 0, 0};
+    const Table vertex          = (*this)(configuration, k);
+    ::Eigen::MatrixXd magnitude = constant(configuration, k).cwiseAbs();
+    add_k1(configuration, k, [&magnitude](const ::Eigen::Index i, const Complex value) { magnitude(i) += std::abs(value); });
+    for_each_class(configuration, [&magnitude](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position) {
+      magnitude(i) += table.magnitude(position);
+    });
+    for (::Eigen::Index i = 0; i < magnitude.size(); i++) magnitude(i) = amplification(magnitude(i), std::abs(vertex(i)));
+    return magnitude;
+  }
+
+  private:
+  // For each nu and nu', the position of a function of the leg frequencies in a list of its values.
+  template <typename F> [[nodiscard]] ::Eigen::MatrixXi positions(const std::vector<int> &values, const int omega, F &&function) const {
+    const auto &mesh   = result_.mesh;
+    const int smallest = values.front();
+    std::vector<int> position(static_cast<std::size_t>(values.back() - smallest) + 1, -1);
+    for (std::size_t i = 0; i < values.size(); i++) position[static_cast<std::size_t>(values[i] - smallest)] = static_cast<int>(i);
+    ::Eigen::MatrixXi table(static_cast<::Eigen::Index>(mesh.fermionic.size()), static_cast<::Eigen::Index>(mesh.fermionic_prime.size()));
+    for (::Eigen::Index j = 0; j < table.cols(); j++)
+      for (::Eigen::Index i = 0; i < table.rows(); i++) {
+        const auto legs =
+           leg_frequencies(mesh.channel, mesh.fermionic[static_cast<std::size_t>(i)], mesh.fermionic_prime[static_cast<std::size_t>(j)], omega);
+        table(i, j) = position[static_cast<std::size_t>(function(legs) - smallest)];
+      }
+    return table;
+  }
+
+  [[nodiscard]] Table constant(const std::size_t configuration, const LegIndices &k) const {
     if (std::find(result_.components.begin(), result_.components.end(), configuration) == result_.components.end())
       throw std::invalid_argument("This spin component of the vertex has not been calculated.");
-    Table sum = Table::Constant(positions_[0].rows(), positions_[0].cols(), bare_vertex_component(spin_configurations.at(configuration), result_.U, result_.keldysh, k));
+    return Table::Constant(transfer_positions_[0].rows(), transfer_positions_[0].cols(),
+                           bare_vertex_component(spin_configurations.at(configuration), result_.U, result_.keldysh, k));
+  }
+
+  template <typename F> void add_k1(const std::size_t configuration, const LegIndices &k, F &&add) const {
     for (const auto r : all_channels) {
       const auto it = result_.vertex_k1.find({r, configuration});
       if (it == result_.vertex_k1.end()) continue; // vanishes for these spins
       std::vector<Complex> values;
       for (const auto &block : it->second) values.push_back(k1_component(block, r, k));
-      const auto &table = positions_[static_cast<std::size_t>(r)];
-      for (::Eigen::Index i = 0; i < sum.size(); i++) sum(i) += values[static_cast<std::size_t>(table(i))];
+      const auto &table = transfer_positions_[static_cast<std::size_t>(r)];
+      for (::Eigen::Index i = 0; i < table.size(); i++) add(i, values[static_cast<std::size_t>(table(i))]);
     }
-    return sum;
   }
 
- private:
+  // Calls f(point, table, position in the table) for K_2, K_2' and the core.
+  template <typename F> void for_each_class(const std::size_t configuration, F &&f) const {
+    for (const auto r : all_channels) {
+      const auto it = result_.k2.find({r, configuration});
+      if (it == result_.k2.end()) continue;
+      const auto &columns = transfer_positions_[static_cast<std::size_t>(r)], &rows = nu_prime_positions_[static_cast<std::size_t>(r)];
+      const auto &[k2, k2_prime] = it->second;
+      for (::Eigen::Index i = 0; i < columns.size(); i++) {
+        f(i, k2, i % columns.rows() + k2.value.rows() * columns(i));
+        f(i, k2_prime, rows(i) + k2_prime.value.rows() * columns(i));
+      }
+    }
+    if (result_.core.empty()) return;
+    const auto &core = result_.core[transfer_].at(configuration);
+    for (::Eigen::Index i = 0; i < core.value.size(); i++) f(i, core, i);
+  }
+
   const FormalismResult &result_;
-  std::array<::Eigen::MatrixXi, 3> positions_; // [channel] -> position of omega_r in result.transfer for each nu and nu'
+  std::size_t transfer_;
+  std::array<::Eigen::MatrixXi, 3> transfer_positions_, nu_prime_positions_; // [channel] -> positions in result.transfer and result.nu_prime
 };
 
 struct Diagnostics {
@@ -155,19 +229,16 @@ struct Options {
 class Spectra {
  public:
   Spectra(const PsfSet &set, const Options &options) : T_(set.header.T), U_(set.header.U), options_(options) {
-    require_psfs(set, required_psfs(supported_rank, options.components));
+    require_psfs(set, required_psfs(smallest_rank, options.components));
     for (const auto &twist : set.twists) {
       const double residual = Mpvertex::sum_rule_residual(twist, U_);
       if (!(residual <= options.sum_rule_tolerance))
         throw std::runtime_error(fmt::format("The PSFs for z={} violate the equal-time anticommutators of d and q by {:.3g} (tolerance {:.3g}).",
                                              twist.z, residual, options.sum_rule_tolerance));
       diagnostics_.sum_rule_residual = std::max(diagnostics_.sum_rule_residual, residual);
-      for (const auto &[names, entry] : twist.entries) {
-        double total = 0.0;
-        for (const auto &w : entry.weights) total += std::abs(w);
-        for (const auto &w : entry.clamped_weight)
-          if (std::abs(w) > 0.0) diagnostics_.clamped_weight = std::max(diagnostics_.clamped_weight, std::abs(w) / total);
-      }
+      for (const auto &item : twist.entries)
+        diagnostics_.clamped_weight = std::max(diagnostics_.clamped_weight, detail::clamped_fraction(item.second));
+      for (const auto &item : twist.large_entries) diagnostics_.clamped_weight = std::max(diagnostics_.clamped_weight, item.second.clamped_fraction);
     }
     for (std::size_t s = 0; s < both_spins.size(); s++) {
       const auto c = self_energy_correlators(both_spins[s]);

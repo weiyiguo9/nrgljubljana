@@ -76,6 +76,9 @@ using LegFrequencies = std::array<int, 4>;
   return -(legs[pair[0]] + legs[pair[1]]);
 }
 
+// nu'_r of any channel: the legs with the frequency -nu'_r are 4, 2 and 2 in the channels t, p and a.
+[[nodiscard]] constexpr int nu_prime_frequency(const Channel channel, const LegFrequencies &legs) { return -legs[channel == Channel::t ? 3 : 1]; }
+
 // Keldysh indices of the legs, from 0 (k = 1) to 1 (k = 2), or all 0 in the Matsubara formalism.
 using LegIndices = std::array<int, 4>;
 
