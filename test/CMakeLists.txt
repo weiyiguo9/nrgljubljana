@@ -203,6 +203,11 @@ set_tests_properties(tdnrg_driver PROPERTIES TIMEOUT 900 LABELS tdnrg SKIP_RETUR
 add_test(NAME mpnrg_two_stage COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/mpnrg/check_snapshot.py $<TARGET_FILE:nrg> $<TARGET_FILE:nrginit++> ${CMAKE_CURRENT_BINARY_DIR}/mpnrg_two_stage)
 set_tests_properties(mpnrg_two_stage PROPERTIES TIMEOUT 300 LABELS mpnrg ENVIRONMENT "${TEST_BUILD_ENV}")
+# The same two runs for two z with the request of nrg-mpvertex, and the evaluation of their output by nrg-mpvertex.
+add_test(NAME mpnrg_three_stages COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/mpnrg/check_three_stages.py $<TARGET_FILE:nrg> $<TARGET_FILE:nrginit++> $<TARGET_FILE:nrg-mpvertex>
+  ${CMAKE_CURRENT_BINARY_DIR}/mpnrg_three_stages)
+set_tests_properties(mpnrg_three_stages PROPERTIES TIMEOUT 300 LABELS mpnrg ENVIRONMENT "${TEST_BUILD_ENV}")
 
 add_subdirectory(c++)
 add_subdirectory(nrginit++)

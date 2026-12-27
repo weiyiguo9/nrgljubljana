@@ -222,3 +222,7 @@ In the Keldysh formalism both refer to the retarded functions, with `per-z` to t
 
 `mpvertex_estimators` and `mpvertex_keldysh` (in `test/unit/mpvertex/`) compare the results with exact diagonalization of small Anderson models, among them
 the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_cli` runs the program.
+
+`mpnrg_three_stages` (`test/mpnrg/check_three_stages.py`) runs `nrg` for two $z$ with the request of the program and evaluates the two files.
+With `TEST_SCIENTIFIC=ON`, `scientific_mpnrg_vertex_*` compare $G$ on Matsubara frequencies with the FDM function of `nrg`, and test
+the symmetric estimator in the Kondo regime: the Friedel sum rule and $\mathrm{Im}\thinspace\Sigma^R\le0$.

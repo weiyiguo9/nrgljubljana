@@ -70,6 +70,17 @@ foreach(case IN ITEMS real complex low_temperature high_temperature untruncated 
     LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
 endforeach()
 
+# Self-energies of nrg-mpvertex from those functions: all three stages for several z, against FDM and the Friedel sum rule.
+foreach(case IN ITEMS poles kondo)
+  set(test_name "scientific_mpnrg_vertex_${case}")
+  add_test(NAME ${test_name}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_vertex.py" --nrg $<TARGET_FILE:nrg>
+      --nrginit $<TARGET_FILE:nrginit++> --mpvertex $<TARGET_FILE:nrg-mpvertex>
+      --work-root "${CMAKE_CURRENT_BINARY_DIR}/runs/$<CONFIG>/${test_name}" ${case})
+  set_tests_properties(${test_name} PROPERTIES
+    LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
+endforeach()
+
 add_test(NAME scientific_bcft COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s tests)
 set_tests_properties(scientific_bcft PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/tools/bcft")
 list(APPEND scientific_tests scientific_bcft)

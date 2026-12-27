@@ -74,7 +74,7 @@ In the names below, `*` stands for the rest of the name. Tests with the prefix
 `nrginit_cpp_` generate their input with `nrginit++`. "Requires" lists the
 conditions beyond `TEST_SCIENTIFIC=ON`; CTest does not list a test whose build
 options are off. `scientific_sp2k_impurity`, `scientific_sp2k_boundary`,
-`scientific_spin1_kondo_operators`, `scientific_matrix_adaptive`, `scientific_mpnrg_psf_*` and the tests of
+`scientific_spin1_kondo_operators`, `scientific_matrix_adaptive`, `scientific_mpnrg_psf_*`, `scientific_mpnrg_vertex_*` and the tests of
 $dE/dz$ also need `h5dump` in `PATH` at run time.
 
 | Test | What is checked | Reference | Requires | Details |
@@ -96,6 +96,7 @@ $dE/dz$ also need `h5dump` in `PATH` at run time.
 | `scientific_quench_wide_band` | Wide-band formula for a resonant level after a quench, without a run of `nrg` | Stars of 4000 bath levels | | [TDNRG](../../tdnrg/README.md) |
 | `scientific_mpnrg_oracle_*` | Dense reference for the multipoint partial spectral functions (2, 3 and 4 operators), without a run of `nrg` | ED, full-space projectors, chain with a decoupled tail | | `mpnrg_oracle/expansion.py` |
 | `scientific_mpnrg_psf_*` | Partial spectral functions of one and two operators from truncated and untruncated chains, bin by bin; real and complex, `U` of both signs and zero | The dense reference with the shells in `raw.h5`; FDM spectra and averages | | `validate_mpnrg_psf.py`, [multipoint NRG](../../docs/docs/mpnrg.md) |
+| `scientific_mpnrg_vertex_*` | `nrg-mpvertex` with the partial spectral functions of `nrg` for several $z$: $G$ on Matsubara frequencies; in the Kondo regime the Hartree term, $\mathrm{Re}\thinspace\Sigma^R(0)=U/2$, $\mathrm{Im}\thinspace\Sigma^R\le0$ and $\pi\Gamma A(0)=1$ for the symmetric estimator | FDM Matsubara functions of the same runs; Friedel sum rule | | `validate_mpnrg_vertex.py`, [`nrg-mpvertex`](../../tools/nrg-mpvertex/README.md) |
 | `scientific_bcft` | Characters and fusion rules in `tools/bcft`; fits, if SciPy is installed | Free fermions in Fock space | | [BCFT](../../docs/docs/kondo-bcft.md) |
 | `scientific_spin1_kondo` | `SP2KSU2` and `SP2KSZ` Kondo models with up to six channels: $S=1$ and all overscreened spins | ED, free-spin limits | `SYM_MORE` | [Kondo models](#symplectic-kondo-and-anderson-models) |
 | `scientific_spin1_kondo_cross_k*`, `scientific_spin1_kondo_operators` | The same models; impurity and electron operators | `QS`, `QSZ`, ED | `SYM_MORE` | [Cross-symmetry tests](#kondo-cross-symmetry-tests) |
