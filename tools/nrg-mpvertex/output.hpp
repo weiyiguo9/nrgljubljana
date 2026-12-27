@@ -18,7 +18,7 @@
 
 namespace NRG::Mpvertex {
 
-inline constexpr int output_schema_version = 1;
+inline constexpr int output_schema_version = 2;
 
 using Settings = std::vector<std::pair<std::string, std::string>>;
 
@@ -26,6 +26,7 @@ struct OutputContents {
   Settings settings; // options of the calculation
   std::vector<std::string> inputs;
   std::optional<FormalismResult> matsubara, keldysh;
+  bool dense_vertex = false; // write also the sum of the terms of the vertex for all nu, nu' and omega
 };
 
 namespace detail {
@@ -43,7 +44,7 @@ inline void dump_blocks(H5Easy::File &file, const std::string &path, const std::
   h5_dump_matrix(file, path, table);
 }
 
-inline void dump_formalism(H5Easy::File &file, const std::string &group, const FormalismResult &result, const double U) {
+inline void dump_formalism(H5Easy::File &file, const std::string &group, const FormalismResult &result, const bool dense_vertex) {
   h5_dump_vector(file, group + "/fermionic", result.fermionic);
   h5_dump_vector(file, group + "/bosonic", result.bosonic);
   for (std::size_t s = 0; s < result.spins.size(); s++) {
@@ -61,7 +62,7 @@ inline void dump_formalism(H5Easy::File &file, const std::string &group, const F
   }
   for (const auto &[key, blocks] : result.k1)
     dump_blocks(file, fmt::format("{}/K1/{}/{}", group, channel_name(key.first), configuration_name(spin_configurations[key.second])), blocks);
-  if (result.vertex.empty()) return;
+  if (!result.has_vertex()) return;
   const auto &mesh = result.mesh;
   const auto scaled = [unit = mesh.unit](const std::vector<int> &values) {
     std::vector<double> frequencies;
@@ -69,17 +70,22 @@ inline void dump_formalism(H5Easy::File &file, const std::string &group, const F
     return frequencies;
   };
   H5Easy::dump(file, group + "/vertex/channel", channel_name(mesh.channel));
+  h5_dump_scalar(file, group + "/vertex/unit", mesh.unit);
   h5_dump_vector(file, group + "/vertex/nu", scaled(mesh.fermionic));
   h5_dump_vector(file, group + "/vertex/omega", scaled(mesh.transfer));
-  const auto components = vertex_components(result.keldysh);
-  for (std::size_t c = 0; c < spin_configurations.size(); c++) {
-    const auto name = configuration_name(spin_configurations[c]);
-    h5_dump_scalar(file, group + "/vertex/bare/" + name, bare_vertex(spin_configurations[c], U));
-    for (std::size_t w = 0; w < result.vertex.size(); w++)
-      for (std::size_t k = 0; k < components.size(); k++) {
-        const auto path = fmt::format("{}/vertex/{}/{}{}", group, w, name, result.keldysh ? "/" + component_name(components[k]) : "");
-        h5_dump_matrix(file, path, result.vertex[w][c][k]);
-      }
+  for (const auto channel : all_channels)
+    h5_dump_vector(file, group + "/vertex/transfer/" + channel_name(channel), scaled(result.transfer[static_cast<std::size_t>(channel)]));
+  for (const auto &spins : spin_configurations) h5_dump_scalar(file, group + "/vertex/bare/" + configuration_name(spins), bare_vertex(spins, result.U));
+  for (const auto &[key, blocks] : result.vertex_k1)
+    dump_blocks(file, fmt::format("{}/vertex/K1/{}/{}", group, channel_name(key.first), configuration_name(spin_configurations[key.second])), blocks);
+  if (!dense_vertex) return;
+  // One matrix at a time is in memory.
+  for (std::size_t w = 0; w < mesh.transfer.size(); w++) {
+    const VertexSlice slice(result, w);
+    for (std::size_t c = 0; c < spin_configurations.size(); c++)
+      for (const auto &k : vertex_components(result.keldysh))
+        h5_dump_matrix(file, fmt::format("{}/vertex/{}/{}{}", group, w, configuration_name(spin_configurations[c]), result.keldysh ? "/" + component_name(k) : ""),
+                       slice(c, k));
   }
 }
 
@@ -113,10 +119,10 @@ inline void write_output(const std::filesystem::path &path, const PsfSet &set, c
         const auto H = any->spins[s].hartree;
         h5_dump_scalar(file, "/hartree/" + spin_name(both_spins[s]), H.real());
       }
-    if (contents.matsubara) detail::dump_formalism(file, "/matsubara", *contents.matsubara, spectra.U());
+    if (contents.matsubara) detail::dump_formalism(file, "/matsubara", *contents.matsubara, contents.dense_vertex);
     if (contents.keldysh) {
       h5_dump_scalar(file, "/diagnostics/fluctuation_dissipation_residual", fluctuation_dissipation_residual(*contents.keldysh, spectra.T()));
-      detail::dump_formalism(file, "/keldysh", *contents.keldysh, spectra.U());
+      detail::dump_formalism(file, "/keldysh", *contents.keldysh, contents.dense_vertex);
     }
   }
   std::filesystem::rename(partial, path);

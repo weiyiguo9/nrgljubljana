@@ -9,7 +9,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -105,23 +104,6 @@ using LegIndices = std::array<int, 4>;
 
 [[nodiscard]] inline std::string component_name(const LegIndices &k) {
   return fmt::format("{}{}{}{}", k[0] + 1, k[1] + 1, k[2] + 1, k[3] + 1);
-}
-
-// K_1 of one spin configuration on a lattice of transfer frequencies.
-struct K1Lattice {
-  std::array<std::map<int, Block>, 3> channels; // indexed by Channel; an empty map if the channel vanishes identically
-};
-
-// Two-point level of Eq. (131), i.e. Eq. (133), the vertex up to terms of the order U^3:
-//   Gamma = Gamma_bare + K_1^t(omega_t) + K_1^p(omega_p) + K_1^a(omega_a).
-[[nodiscard]] inline Complex two_point_vertex(const K1Lattice &k1, const SpinConfiguration &spins, const double U, const bool keldysh,
-                                              const LegFrequencies &frequencies, const LegIndices &k) {
-  Complex sum = bare_vertex_component(spins, U, keldysh, k);
-  for (const auto channel : all_channels) {
-    const auto &values = k1.channels[static_cast<std::size_t>(channel)];
-    if (!values.empty()) sum += k1_component(values.at(transfer_frequency(channel, frequencies)), channel, k);
-  }
-  return sum;
 }
 
 } // namespace NRG::Mpvertex

@@ -11,8 +11,8 @@ The present version uses PSFs with one and two operators. It provides
 - the correlators $G$, $F_L$, $F_R$, $I$ and the Hartree term $H$ for each spin;
 - the symmetric and the two asymmetric estimators of the self-energy;
 - the class $K_1$ of the vertex in all three channels;
-- the vertex up to the order $U^2$: the bare vertex and $K_1$. The other terms of the
-  vertex need PSFs with three and four operators.
+- the vertex up to the order $U^2$, as the bare vertex and $K_1$ at all frequencies that a mesh of $(\nu,\nu',\omega)$ needs, or
+  as their sum (`--dense-vertex`). The other terms of the vertex need PSFs with three and four operators.
 
 ## Example
 
@@ -51,6 +51,7 @@ nrg-mpvertex --request FILE
 | `--keldysh-spacing E` | $T/2$ | Spacing of $\nu$ and $\nu'$ |
 | `--keldysh-transfer L` | 0 | Comma-separated list of $\omega$ for the vertex, in units of the spacing |
 | `--channel NAME` | `t` | Parametrization of the vertex by $(\nu,\nu',\omega)$: `t`, `p` or `a` |
+| `--dense-vertex` | | Write also the [sum of the terms](#size-of-the-vertex) of the vertex |
 | `--sum-rule-tolerance X` | `1e-6` | Largest accepted violation of the [sum rules](#checks-of-the-input) |
 | `-j N`, `--jobs N` | `OMP_NUM_THREADS`, or 1 | Number of threads. The results do not depend on it |
 
@@ -166,6 +167,16 @@ $$
 with $k_{ij}=1$ if $k_i+k_j$ is even and $k_{ij}=2$ if it is odd (Eq. 72). $\Gamma_{\rm bare}$ has the additional factor $1/2$ for an odd sum
 $k_1+k_2+k_3+k_4$ and vanishes for an even sum.
 
+### Size of the vertex
+
+Each term of the sum depends on one of the frequencies $\omega_t,\omega_p,\omega_a$ only. The program writes the terms:
+$K_1^r$ at each value of $\omega_r$ that occurs for the requested $\nu,\nu'$ and $\omega$. [HDF5 output](../../docs/docs/hdf5-output.md#mpvertexh5)
+shows how to add them. For 256 positive $\nu$ and 33 transfer frequencies this is 1.6 MB for both formalisms.
+
+`--dense-vertex` also writes $\Gamma$ itself, for all spins and Keldysh components. The size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
+Matsubara frequencies and 1.5 kB in the Keldysh formalism, 14 GB in this example. The program calculates and writes one matrix in
+$\nu$ and $\nu'$ at a time, so the memory does not depend on the number of transfer frequencies.
+
 ### Disconnected part and zero frequency
 
 $K_1$ contains the connected correlators. Unless the solver has done it, the program subtracts $\langle O_1\rangle\langle O_2\rangle$ from the PSFs at
@@ -222,7 +233,7 @@ In the Keldysh formalism both refer to the retarded functions, with `per-z` to t
 ## Tests
 
 `mpvertex_estimators` and `mpvertex_keldysh` (in `test/unit/mpvertex/`) compare the results with exact diagonalization of small Anderson models, among them
-the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_cli` runs the program.
+the vertex with its Lehmann sum over four operators, and with the kernels of the papers. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
 
 `mpnrg_three_stages` (`test/mpnrg/check_three_stages.py`) runs `nrg` for two $z$ with the request of the program and evaluates the two files.
 With `TEST_SCIENTIFIC=ON`, `scientific_mpnrg_vertex_*` compare $G$ on Matsubara frequencies with the FDM function of `nrg`, and test

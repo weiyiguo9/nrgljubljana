@@ -136,7 +136,7 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 
 | Dataset | Content |
 | --- | --- |
-| `meta/schema_version` | Version of this layout, 1 |
+| `meta/schema_version` | Version of this layout, 2. Version 1 always contained the dense vertex, and not its terms. |
 | `meta/{T,U,Lambda,interaction}` | Parameters from the input files |
 | `meta/z` | Values of $z$ |
 | `meta/representation` | `binned` or `poles` |
@@ -154,8 +154,11 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 | `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins. |
 | `<f>/vertex/channel` | Parametrization `t`, `p` or `a` |
 | `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ (also used for $\nu'$) and transfer frequencies $\omega$ |
+| `<f>/vertex/unit` | All frequencies in `vertex` are integer multiples of this energy: $\pi T$, or the spacing |
 | `<f>/vertex/bare/<spins>` | $\Gamma_{\rm bare}$ without the Keldysh factor $1/2$ |
-| `matsubara/vertex/<n>/<spins>` | $\Gamma$ including $\Gamma_{\rm bare}$, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
+| `<f>/vertex/transfer/<r>` | The values of $\omega_r$ that occur for the frequencies $\nu,\nu',\omega$, in increasing order |
+| `<f>/vertex/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per element of `transfer/<r>`. Missing if it vanishes for these spins. |
+| `matsubara/vertex/<n>/<spins>` | Only with `--dense-vertex`: $\Gamma$ including $\Gamma_{\rm bare}$, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
 | `keldysh/vertex/<n>/<spins>/<k>` | The same for the Keldysh component `<k>`, `1111` to `2222` |
 
 Except for the frequencies, `hartree`, `bare`, `diagnostics`, `meta` and the condition numbers all values are complex. They are stored
@@ -164,6 +167,33 @@ On Matsubara frequencies the tables of the correlators, the self-energies and $K
 columns with the components 11, 12, 21 and 22. The retarded component is 21 for the correlators and 12 for the
 self-energies. The two indices of $K_1$ belong to the two composite operators, the first of which has the frequency
 $-\omega_r$; as functions of $\omega_r$, 12 is therefore retarded and 21 advanced.
+
+The group `vertex` contains the terms of the vertex, each at its own arguments. This example adds them for one of the transfer
+frequencies, with the frequencies of the legs from the table in the
+[guide](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#vertex) for `--channel t`:
+
+```python
+import h5py, numpy as np
+
+def vertex(file, spins, n):  # Matsubara frequencies; rows nu, columns nu'
+    g = file["matsubara/vertex"]
+    integers = lambda name: np.rint(g[name][()] / g["unit"][0]).astype(int)
+    nu, omega = integers("nu"), integers("omega")[n]
+    nu, nu_prime = nu[:, None], nu[None, :]
+    legs = np.broadcast_arrays(nu, -nu - omega, nu_prime + omega, -nu_prime)
+    result = np.full(legs[0].shape, g[f"bare/{spins}"][0], dtype=complex)
+    for r, second in dict(t=1, p=2, a=3).items():  # omega_r = -(omega_1 + omega_second)
+        if f"K1/{r}/{spins}" in g:
+            k1 = g[f"K1/{r}/{spins}"][:, 0] + 1j * g[f"K1/{r}/{spins}-imag"][:, 0]
+            result += k1[np.searchsorted(integers(f"transfer/{r}"), -(legs[0] + legs[second]))]
+    return result
+
+with h5py.File("mpvertex.h5") as f:
+    print(vertex(f, "up,up,down,down", 0))
+```
+
+In the Keldysh formalism `bare` is multiplied by $1/2$ for an odd sum $k_1+k_2+k_3+k_4$ and by 0 for an even sum, and `K1` by $1/2$. Its column is that
+of the indices $k_{ij}k_{kl}$, defined in the guide, for the pairs of legs (12)(34), (13)(24) and (14)(23) in the channels `t`, `p` and `a`.
 
 ## Shell Indices
 

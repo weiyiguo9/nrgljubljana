@@ -34,7 +34,7 @@ constexpr const char *usage = R"(Usage: nrg-mpvertex [options] FILE...
        nrg-mpvertex --request FILE
 
 Merges PSF files written by nrg with mpnrg=psf, for one or several z, and writes correlators, self-energies, the class K_1 of
-the vertex, and the vertex up to the order U^2 to an HDF5 file.
+the vertex, and the terms of the vertex up to the order U^2 to an HDF5 file.
 
  --request FILE           write the list of the required PSFs and exit
  -o, --output FILE        output file (mpvertex.h5)
@@ -57,6 +57,7 @@ Real frequencies
  --keldysh-transfer L     transfer frequencies omega of the vertex in units of the spacing (0)
 Other options
  --channel NAME           parametrization of the vertex by (nu, nu', omega): t, p or a (t)
+ --dense-vertex           write also the sum of the terms of the vertex for all nu, nu', omega, spins and Keldysh components
  --sum-rule-tolerance X   largest accepted violation of the anticommutators of d and q (1e-6)
  -j, --jobs N             number of threads (OMP_NUM_THREADS, or 1)
  -v, -vv                  print the settings to standard error
@@ -121,7 +122,7 @@ std::vector<double> read_mesh(const std::string &path) {
 struct Arguments {
   std::vector<std::string> files;
   std::string request, output = "mpvertex.h5", mesh_file;
-  bool help = false, matsubara = true, keldysh = true;
+  bool help = false, dense_vertex = false, matsubara = true, keldysh = true;
   int verbosity = 0;
   Options options;
   int matsubara_points = 64, matsubara_vertex = 16, keldysh_vertex = 20, per_decade = 20;
@@ -133,7 +134,7 @@ struct Arguments {
 
 Arguments parse(const int argc, char *argv[]) {
   enum Key { request = 256, formalism, merge, matsubara, matsubara_vertex, matsubara_transfer, omega_min, omega_max, per_decade, mesh, broadening,
-             sigma, gamma, keldysh_vertex, keldysh_spacing, keldysh_transfer, channel, tolerance };
+             sigma, gamma, keldysh_vertex, keldysh_spacing, keldysh_transfer, channel, tolerance, dense_vertex };
   const option long_options[] = {
     {"request", required_argument, nullptr, request},
     {"output", required_argument, nullptr, 'o'},
@@ -153,6 +154,7 @@ Arguments parse(const int argc, char *argv[]) {
     {"keldysh-spacing", required_argument, nullptr, keldysh_spacing},
     {"keldysh-transfer", required_argument, nullptr, keldysh_transfer},
     {"channel", required_argument, nullptr, channel},
+    {"dense-vertex", no_argument, nullptr, dense_vertex},
     {"sum-rule-tolerance", required_argument, nullptr, tolerance},
     {"jobs", required_argument, nullptr, 'j'},
     {"help", no_argument, nullptr, 'h'},
@@ -198,6 +200,7 @@ Arguments parse(const int argc, char *argv[]) {
       case keldysh_spacing: a.spacing = positive(value, "--keldysh-spacing"); break;
       case keldysh_transfer: a.keldysh_transfer = integer_list(value, "--keldysh-transfer"); break;
       case channel: a.channel = all_channels.at(static_cast<std::size_t>(choose(value, "--channel", {"t", "p", "a"}))); break;
+      case dense_vertex: a.dense_vertex = true; break;
       case tolerance: a.options.sum_rule_tolerance = positive(value, "--sum-rule-tolerance"); break;
       default: throw std::invalid_argument("unknown or incomplete option, see nrg-mpvertex --help");
     }
@@ -252,7 +255,8 @@ void run(Arguments a) {
   a.broadening.gamma *= T;
 
   OutputContents contents;
-  contents.inputs = a.files;
+  contents.inputs       = a.files;
+  contents.dense_vertex = a.dense_vertex;
   const auto setting = [&contents](const std::string &key, const auto &value) { contents.settings.emplace_back(key, fmt::format("{}", value)); };
   setting("merge", a.options.merge == Merge::averaged ? "averaged" : "per-z");
   setting("sum_rule_tolerance", a.options.sum_rule_tolerance);

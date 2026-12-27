@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -66,7 +67,7 @@ class Program : public testing::Test {
 };
 
 TEST_F(Program, EvaluatesSeveralFiles) {
-  ASSERT_EQ(run("--merge per-z --matsubara 4 --matsubara-vertex 3 --matsubara-transfer 0,1 --points-per-decade 4 --keldysh-vertex 2 -j 2 "
+  ASSERT_EQ(run("--merge per-z --matsubara 4 --matsubara-vertex 3 --matsubara-transfer 0,1 --points-per-decade 4 --keldysh-vertex 2 -j 2 --dense-vertex "
                 "mpvertex_1a.h5 mpvertex_2.h5 mpvertex_1b.h5"), 0) << contents("mpvertex.err");
   EXPECT_EQ(contents("mpvertex.err"), "");
   const H5Easy::File file("mpvertex.h5", H5Easy::File::ReadOnly);
@@ -109,6 +110,61 @@ TEST_F(Program, EvaluatesSeveralFiles) {
   };
   const auto expected = 0.4 + k1("t", 1) + k1("p", -2) + k1("a", 0);
   EXPECT_LT(std::abs(load(file, "/matsubara/vertex/1/up,up,down,down")(3, 3) - expected), 1e-13);
+}
+
+// The terms of the vertex in the file add up to the dense vertex, for all spins, Keldysh components and parametrizations. This is the
+// calculation described in docs/docs/hdf5-output.md.
+TEST_F(Program, FactorizedVertex) {
+  for (const std::string parametrization : {"t", "p", "a"}) {
+    const std::string arguments = "--matsubara 2 --matsubara-vertex 3 --matsubara-transfer=-2,0,1 --points-per-decade 2 --keldysh-vertex 2 --keldysh-transfer=-3,1 "
+                                  "--channel " + parametrization + " mpvertex_1a.h5 mpvertex_2.h5 mpvertex_1b.h5";
+    ASSERT_EQ(run("--dense-vertex -o mpvertex_dense.h5 " + arguments), 0) << contents("mpvertex.err");
+    ASSERT_EQ(run(arguments), 0) << contents("mpvertex.err");
+    const H5Easy::File dense("mpvertex_dense.h5", H5Easy::File::ReadOnly), file("mpvertex.h5", H5Easy::File::ReadOnly);
+    for (const std::string formalism : {"matsubara", "keldysh"}) {
+      const auto group = "/" + formalism + "/vertex/";
+      EXPECT_FALSE(file.exist(group + "0"));
+      const auto unit    = H5Easy::load<std::vector<double>>(file, group + "unit").at(0);
+      const auto numbers = [&](const std::string &name) {
+        std::vector<long> result;
+        for (const double x : H5Easy::load<std::vector<double>>(file, group + name)) result.push_back(std::lround(x / unit));
+        return result;
+      };
+      const auto nu = numbers("nu"), omega = numbers("omega");
+      std::size_t compared = 0;
+      for (const std::string spins : {"up,up,up,up", "down,down,down,down", "up,up,down,down", "down,down,up,up", "up,down,down,up", "down,up,up,down"}) {
+        const auto bare = H5Easy::load<std::vector<double>>(file, group + "bare/" + spins).at(0);
+        for (std::size_t w = 0; w < omega.size(); w++)
+          for (int component = 0; component < (formalism == "matsubara" ? 1 : 16); component++) {
+            const std::array<int, 4> k{(component >> 3) & 1, (component >> 2) & 1, (component >> 1) & 1, component & 1};
+            const bool keldysh = formalism == "keldysh";
+            Eigen::MatrixXcd sum = Eigen::MatrixXcd::Constant(static_cast<Eigen::Index>(nu.size()), static_cast<Eigen::Index>(nu.size()),
+                                                              !keldysh ? bare : (k[0] + k[1] + k[2] + k[3]) % 2 == 1 ? 0.5 * bare : 0.0);
+            for (const std::string r : {"t", "p", "a"}) {
+              if (!file.exist(group + "K1/" + r + "/" + spins)) continue;
+              const auto table    = load(file, group + "K1/" + r + "/" + spins);
+              const auto transfer = numbers("transfer/" + r);
+              ASSERT_EQ(table.rows(), static_cast<Eigen::Index>(transfer.size()));
+              const std::array<std::size_t, 4> pairs = r == "t" ? std::array<std::size_t, 4>{0, 1, 2, 3} : r == "p" ? std::array<std::size_t, 4>{0, 2, 1, 3} : std::array<std::size_t, 4>{0, 3, 1, 2};
+              const int column = 2 * ((k[pairs[0]] + k[pairs[1]]) % 2) + (k[pairs[2]] + k[pairs[3]]) % 2;
+              for (std::size_t i = 0; i < nu.size(); i++)
+                for (std::size_t j = 0; j < nu.size(); j++) {
+                  const long x = nu[i], y = nu[j], o = omega[w];
+                  const std::array<long, 4> legs = parametrization == "t" ? std::array<long, 4>{x, -x - o, y + o, -y} : parametrization == "p" ? std::array<long, 4>{x, -y, -x - o, y + o} : std::array<long, 4>{x, -y, y + o, -x - o};
+                  const auto position = std::lower_bound(transfer.begin(), transfer.end(), -(legs[pairs[0]] + legs[pairs[1]]));
+                  ASSERT_NE(position, transfer.end());
+                  sum(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) += (keldysh ? 0.5 : 1.0) * table(position - transfer.begin(), keldysh ? column : 0);
+                }
+            }
+            auto path = group + std::to_string(w) + "/" + spins;
+            if (keldysh) path += "/" + std::to_string(1111 + 1000 * k[0] + 100 * k[1] + 10 * k[2] + k[3]);
+            EXPECT_LT((load(dense, path) - sum).cwiseAbs().maxCoeff(), 1e-14) << parametrization << ' ' << path;
+            compared++;
+          }
+      }
+      EXPECT_EQ(compared, formalism == "matsubara" ? 18u : 192u);
+    }
+  }
 }
 
 // Binned input at a low temperature, default options except for the size of the output.

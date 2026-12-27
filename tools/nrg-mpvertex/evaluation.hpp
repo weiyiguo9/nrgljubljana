@@ -9,9 +9,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <numbers>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -49,9 +49,89 @@ struct FormalismResult {
   std::array<SpinResult, 2> spins;                   // up, down
   // K_1^r(omega_r) of Eq. (138) for the bosonic frequencies: sign * G[contact, contact](-omega_r), Keldysh indices of the contacts
   std::map<std::pair<Channel, std::size_t>, std::vector<Block>> k1; // [channel, position in spin_configurations][frequency]
+  double U = 0.0;
+
+  // The vertex in factorized form: K_1^r at all frequencies omega_r that occur for the points (nu, nu', omega) of the mesh. VertexSlice adds up
+  // the terms. Empty if the mesh is empty.
   VertexMesh mesh;
-  // [position in mesh.transfer][spin configuration][Keldysh component] -> matrix with the rows nu and the columns nu'
-  std::vector<std::vector<std::vector<::Eigen::MatrixXcd>>> vertex;
+  std::array<std::vector<int>, 3> transfer; // [channel] -> omega_r in lattice units, in increasing order
+  std::map<std::pair<Channel, std::size_t>, std::vector<Block>> vertex_k1; // [channel, position in spin_configurations][position in 'transfer']
+
+  [[nodiscard]] bool has_vertex() const { return !mesh.fermionic.empty() && !mesh.transfer.empty(); }
+};
+
+// All sums of an element of a and one of b, in increasing order and without repetitions.
+[[nodiscard]] inline std::vector<int> distinct_sums(const std::vector<int> &a, const std::vector<int> &b) {
+  if (a.empty() || b.empty()) return {};
+  const auto [a_min, a_max] = std::minmax_element(a.begin(), a.end());
+  const auto [b_min, b_max] = std::minmax_element(b.begin(), b.end());
+  const int smallest        = *a_min + *b_min;
+  std::vector<char> present(static_cast<std::size_t>(*a_max + *b_max - smallest) + 1, 0);
+  for (const int x : a)
+    for (const int y : b) present[static_cast<std::size_t>(x + y - smallest)] = 1;
+  std::vector<int> result;
+  for (std::size_t i = 0; i < present.size(); i++)
+    if (present[i] != 0) result.push_back(smallest + static_cast<int>(i));
+  return result;
+}
+
+// The frequencies omega_r of the channel r at all points of the mesh.
+[[nodiscard]] inline std::vector<int> transfer_frequencies(const Channel r, const VertexMesh &mesh) {
+  // omega_r is a linear function of nu, nu' and omega.
+  const auto scaled = [](std::vector<int> values, const int factor) {
+    for (auto &value : values) value *= factor;
+    return values;
+  };
+  const auto coefficient = [r, &mesh](const int nu, const int nu_prime, const int omega) {
+    return transfer_frequency(r, leg_frequencies(mesh.channel, nu, nu_prime, omega));
+  };
+  return distinct_sums(distinct_sums(scaled(mesh.fermionic, coefficient(1, 0, 0)), scaled(mesh.fermionic, coefficient(0, 1, 0))),
+                       scaled(mesh.transfer, coefficient(0, 0, 1)));
+}
+
+// The vertex to the order U^2 at one transfer frequency of the mesh, Eq. (133):
+//   Gamma = Gamma_bare + K_1^t(omega_t) + K_1^p(omega_p) + K_1^a(omega_a).
+class VertexSlice {
+ public:
+  using Table = ::Eigen::MatrixXcd; // rows nu, columns nu'
+
+  VertexSlice(const FormalismResult &result, const std::size_t transfer) : result_(result) {
+    const auto &mesh = result.mesh;
+    const int omega  = mesh.transfer.at(transfer);
+    const auto size  = static_cast<::Eigen::Index>(mesh.fermionic.size());
+    for (const auto r : all_channels) {
+      const auto &frequencies = result.transfer[static_cast<std::size_t>(r)];
+      const int smallest      = frequencies.front();
+      std::vector<int> position(static_cast<std::size_t>(frequencies.back() - smallest) + 1, -1);
+      for (std::size_t i = 0; i < frequencies.size(); i++) position[static_cast<std::size_t>(frequencies[i] - smallest)] = static_cast<int>(i);
+      auto &table = positions_[static_cast<std::size_t>(r)];
+      table.resize(size, size);
+      for (::Eigen::Index j = 0; j < size; j++)
+        for (::Eigen::Index i = 0; i < size; i++) {
+          const auto legs = leg_frequencies(mesh.channel, mesh.fermionic[static_cast<std::size_t>(i)], mesh.fermionic[static_cast<std::size_t>(j)], omega);
+          table(i, j)     = position[static_cast<std::size_t>(transfer_frequency(r, legs) - smallest)];
+        }
+    }
+  }
+
+  // One spin configuration and one Keldysh component, or the only component {0, 0, 0, 0} in the Matsubara formalism.
+  [[nodiscard]] Table operator()(const std::size_t configuration, const LegIndices &k) const {
+    const auto size = static_cast<::Eigen::Index>(result_.mesh.fermionic.size());
+    Table sum       = Table::Constant(size, size, bare_vertex_component(spin_configurations.at(configuration), result_.U, result_.keldysh, k));
+    for (const auto r : all_channels) {
+      const auto it = result_.vertex_k1.find({r, configuration});
+      if (it == result_.vertex_k1.end()) continue; // vanishes for these spins
+      std::vector<Complex> values;
+      for (const auto &block : it->second) values.push_back(k1_component(block, r, k));
+      const auto &table = positions_[static_cast<std::size_t>(r)];
+      for (::Eigen::Index i = 0; i < sum.size(); i++) sum(i) += values[static_cast<std::size_t>(table(i))];
+    }
+    return sum;
+  }
+
+ private:
+  const FormalismResult &result_;
+  std::array<::Eigen::MatrixXi, 3> positions_; // [channel] -> position of omega_r in result.transfer for each nu and nu'
 };
 
 struct Diagnostics {
@@ -169,6 +249,7 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumL
   result.fermionic = std::move(fermionic);
   result.bosonic   = std::move(bosonic);
   result.mesh      = std::move(mesh);
+  result.U         = spectra.U();
   const ::Eigen::Index size = keldysh ? 2 : 1;
 
   const auto estimates = spectra.estimates();
@@ -204,45 +285,33 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumL
     }
   }
 
-  // K_1 on the bosonic mesh, and at all transfer frequencies that the vertex needs. Both have the argument -omega_r.
-  std::set<int> lattice;
-  const auto &m = result.mesh;
-  for (const int omega : m.transfer)
-    for (const int nu : m.fermionic)
-      for (const int nu_prime : m.fermionic)
-        for (const auto channel : all_channels) lattice.insert(transfer_frequency(channel, leg_frequencies(m.channel, nu, nu_prime, omega)));
+  // K_1 on the bosonic mesh, and at all transfer frequencies that the vertex needs. Both have the argument -omega_r. The channels are
+  // evaluated together, because the response to a peak is the same.
+  std::vector<int> lattice;
+  if (result.has_vertex())
+    for (const auto channel : all_channels) {
+      auto &transfer = result.transfer[static_cast<std::size_t>(channel)];
+      transfer       = transfer_frequencies(channel, result.mesh);
+      std::vector<int> all;
+      std::set_union(lattice.begin(), lattice.end(), transfer.begin(), transfer.end(), std::back_inserter(all));
+      lattice = std::move(all);
+    }
   std::vector<double> arguments;
   for (const double omega : result.bosonic) arguments.push_back(0.0 - omega);
-  for (const int n : lattice) arguments.push_back(-n * m.unit);
+  for (const int n : lattice) arguments.push_back(-n * result.mesh.unit);
   input.clear();
   for (const auto &item : spectra.bosonic()) input.push_back(&item.second);
   const auto values = evaluator(input, arguments);
-  std::vector<K1Lattice> k1(spin_configurations.size());
   for (std::size_t b = 0; b < input.size(); b++) {
-    const auto [channel, configuration] = spectra.bosonic()[b].first;
-    const double sign = k1_correlator(channel).sign;
-    auto &target      = result.k1[{channel, configuration}];
+    const auto key    = spectra.bosonic()[b].first;
+    const double sign = k1_correlator(key.first).sign;
+    auto &target      = result.k1[key];
     for (std::size_t i = 0; i < result.bosonic.size(); i++) target.push_back(sign * values[b][i].value);
-    auto i = result.bosonic.size();
-    for (const int n : lattice) k1[configuration].channels[static_cast<std::size_t>(channel)][n] = sign * values[b][i++].value;
-  }
-
-  const auto components = vertex_components(keldysh);
-  const auto points     = static_cast<::Eigen::Index>(m.fermionic.size());
-  if (points == 0) return result;
-  for (const int omega : m.transfer) {
-    auto &by_configuration = result.vertex.emplace_back();
-    for (std::size_t c = 0; c < spin_configurations.size(); c++) {
-      auto &by_component = by_configuration.emplace_back();
-      for (const auto &k : components) {
-        ::Eigen::MatrixXcd values_k(points, points);
-        for (::Eigen::Index i = 0; i < points; i++)
-          for (::Eigen::Index j = 0; j < points; j++)
-            values_k(i, j) = two_point_vertex(
-              k1[c], spin_configurations[c], spectra.U(), keldysh,
-              leg_frequencies(m.channel, m.fermionic[static_cast<std::size_t>(i)], m.fermionic[static_cast<std::size_t>(j)], omega), k);
-        by_component.push_back(std::move(values_k));
-      }
+    if (!result.has_vertex()) continue;
+    auto &vertex = result.vertex_k1[key];
+    for (const int n : result.transfer[static_cast<std::size_t>(key.first)]) {
+      const auto position = std::lower_bound(lattice.begin(), lattice.end(), n) - lattice.begin();
+      vertex.push_back(sign * values[b][result.bosonic.size() + static_cast<std::size_t>(position)].value);
     }
   }
   return result;

@@ -272,7 +272,7 @@ TEST(Vertex, CorrectToSecondOrder) {
             EXPECT_EQ(legs[0] + legs[1] + legs[2] + legs[3], 0);
             if (std::any_of(all_channels.begin(), all_channels.end(), [&legs](const auto channel) { return transfer_frequency(channel, legs) == 0; })) continue;
             const auto exact = exact_vertex(solution, spectra, spin_configurations[c], legs, mesh.unit);
-            const auto value = result.vertex[w][c][0](i, j);
+            const auto value = VertexSlice(result, w)(c, {0, 0, 0, 0})(i, j);
             difference[u].push_back(value - exact);
             second_order[u].push_back(value - bare_vertex(spin_configurations[c], model.U));
           }
@@ -300,8 +300,23 @@ TEST(Vertex, CrossingSymmetry) {
     const SpinConfiguration exchanged{s[0], s[3], s[2], s[1]};
     const auto e = static_cast<std::size_t>(std::find(spin_configurations.begin(), spin_configurations.end(), exchanged) - spin_configurations.begin());
     ASSERT_LT(e, spin_configurations.size());
-    for (Eigen::Index i = 0; i < 6; i++)
-      for (Eigen::Index j = 0; j < 6; j++) EXPECT_LT(std::abs(t.vertex[0][c][0](i, j) + a.vertex[0][e][0](i, j)), 1e-12);
+    const Matrix sum = VertexSlice(t, 0)(c, {0, 0, 0, 0}) + VertexSlice(a, 0)(e, {0, 0, 0, 0});
+    EXPECT_LT(sum.cwiseAbs().maxCoeff(), 1e-12);
+  }
+}
+
+// The stored frequencies omega_r are those of the points of the mesh, without repetitions, also if the mesh is not contiguous.
+TEST(Vertex, TransferFrequencies) {
+  for (const auto parametrization : all_channels) {
+    const VertexMesh mesh{parametrization, {-41, -3, 1, 7, 99}, {-10, 0, 4}, 0.1};
+    for (const auto r : all_channels) {
+      std::set<int> expected;
+      for (const int nu : mesh.fermionic)
+        for (const int nu_prime : mesh.fermionic)
+          for (const int omega : mesh.transfer) expected.insert(transfer_frequency(r, leg_frequencies(parametrization, nu, nu_prime, omega)));
+      EXPECT_EQ(transfer_frequencies(r, mesh), std::vector<int>(expected.begin(), expected.end()));
+      if (r == parametrization) EXPECT_EQ(transfer_frequencies(r, mesh), mesh.transfer);
+    }
   }
 }
 
@@ -358,17 +373,13 @@ TEST(Vertex, KeldyshComponents) {
   const Broadening broadening{Broadening::Kernel::log_gaussian, 0.3, 0.05};
   const auto result     = evaluate_keldysh(spectra, {-0.4, 0.0, 0.4}, broadening, 2, 0.2, {-1, 0}, Channel::t);
   const auto components = vertex_components(true);
+  EXPECT_EQ(component_name(components[15]), "2222");
   for (const std::size_t w : {0, 1})
-    for (std::size_t c = 0; c < spin_configurations.size(); c++)
-      for (Eigen::Index i = 0; i < 5; i++)
-        for (Eigen::Index j = 0; j < 5; j++) {
-          const auto component = [&](const std::string &name) {
-            for (std::size_t k = 0; k < 16; k++)
-              if (component_name(components[k]) == name) return result.vertex[w][c][k](i, j);
-            throw std::logic_error("no such component");
-          };
-          EXPECT_EQ(component("2222"), 0.0); // causality
-        }
+    for (std::size_t c = 0; c < spin_configurations.size(); c++) {
+      const auto component = VertexSlice(result, w)(c, components[15]);
+      ASSERT_EQ(component.size(), 25);
+      EXPECT_EQ(component.cwiseAbs().maxCoeff(), 0.0); // causality
+    }
   // Gamma^1222 is assembled from the retarded components of the channels, here with K_1^t from the bosonic mesh.
   const auto &k1 = result.k1.at({Channel::t, 2});
   const auto wide = evaluate_keldysh(spectra, {-0.4, 0.0, 0.4}, broadening, 1, 0.4, {-1, 0, 1}, Channel::t);
@@ -385,7 +396,7 @@ TEST(Vertex, KeldyshComponents) {
       // Legs with k = 1, 2, 2, 2: the pair with leg 1 has k_ij = 2, the other pair k_kl = 1.
       expected += 0.5 * k1_correlator(channel).sign * value(1, 0);
     }
-    EXPECT_LT(std::abs(wide.vertex[w][2][7](2, 1) - expected), 1e-13);
+    EXPECT_LT(std::abs(VertexSlice(wide, w)(2, components[7])(2, 1) - expected), 1e-13);
   }
 }
 
