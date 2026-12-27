@@ -12,7 +12,6 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -44,33 +43,42 @@ inline constexpr double relative_zero_tol = 1e-6;
 // Peaks of one PSF of two operators, on the grid or as exact poles.
 template<scalar S> class PeakCollector {
  private:
-  std::optional<SparseHistogram<1, S>> bins;
+  std::optional<DenseHistogram<S>> histogram;
   PoleList<1, S> poles;
   double zero_tol;
   S total{};
 
  public:
   PeakCollector(const std::optional<LogGrid> &grid, const double zero_tol_) : zero_tol(zero_tol_) {
-    if (grid) bins.emplace(*grid);
+    if (grid) histogram.emplace(*grid);
   }
   void operator()(const double energy, const S &weight) {
-    total += weight;
-    if (bins)
-      bins->add({energy}, weight, zero_tol);
-    else
+    if (histogram)
+      histogram->add(energy, weight, zero_tol);
+    else {
+      total += weight;
       poles.add({energy}, weight);
+    }
   }
-  [[nodiscard]] S total_weight() const { return total; }
+  // Weights weight(i) at eps[i]; 'located' contains the positions of these energies, if there is a grid.
+  template<typename F> void add(const std::vector<double> &eps, const LocatedEnergies &located, F &&weight) {
+    if (histogram)
+      histogram->add(located, weight);
+    else
+      for (const auto i : range0(eps.size()))
+        if (const S w = weight(i); w != S{}) (*this)(eps[i], w);
+  }
+  [[nodiscard]] S total_weight() const { return histogram ? histogram->total_weight() : total; }
   [[nodiscard]] PsfEntry entry(const OperatorTuple &operators) const {
     PsfEntry e;
     e.operators = operators;
-    e.total_weight = total;
-    if (bins) {
-      for (const auto &[index, weight] : bins->sorted_bins()) {
-        e.bins.push_back(index[0]);
+    e.total_weight = total_weight();
+    if (histogram) {
+      for (const auto &[bin, weight] : histogram->bins()) {
+        e.bins.push_back(bin);
         e.weights.push_back(weight);
       }
-      e.clamped_weight = {bins->clamped_weight()};
+      e.clamped_weight = {histogram->clamped_weight()};
     } else {
       for (const auto &pole : poles.poles()) {
         e.energies.push_back(pole.energies[0]);
@@ -79,6 +87,25 @@ template<scalar S> class PeakCollector {
       e.clamped_weight = {0.0};
     }
     return e;
+  }
+};
+
+// Sink of shell_two_point(): the energies are located on the grid once for all functions.
+template<scalar S> struct PeakSink {
+  const std::optional<LogGrid> &grid;
+  double zero_tol;
+  std::vector<PeakCollector<S> *> peaks; // [function]
+  std::vector<double> eps;
+  LocatedEnergies located;
+
+  void energies(const std::vector<double> &e) {
+    if (grid)
+      located.locate(*grid, e, zero_tol);
+    else
+      eps = e;
+  }
+  void weights(const std::size_t k, const S *rho_A, const S *B_adjoint) {
+    peaks[k]->add(eps, located, [=](const std::size_t i) -> S { return rho_A[i] * conj_me(B_adjoint[i]); });
   }
 };
 
@@ -139,27 +166,61 @@ inline void scale(PsfEntry &entry, const double factor) {
     for (auto &w : *weights) w *= factor;
 }
 
+// Different functions of two operators with the same transfer of the first one, which have the same transitions
+struct TwoPointGroup {
+  std::vector<std::size_t> functions;
+  std::vector<CanonicalRequests::Factor> left, right; // A and B^dagger
+};
+
+// Contributions of one shell to the functions of a group. The matrices that belong to the group exist only during this call.
+template<scalar S>
+void add_shell(const ShellData<S> &shell, const OperatorSet<S> &operators, const Transfer transfer, const TwoPointGroup &group,
+               const std::optional<LogGrid> &grid, const double zero_tol, std::vector<PeakCollector<S>> &peaks) {
+  OperatorSet<S> adjoints;
+  const auto op = [&](const CanonicalRequests::Factor &f) -> const TransferOperator<S> & {
+    const auto &[id, is_adjoint] = f;
+    if (!is_adjoint) return operators.at(id);
+    const auto it = adjoints.find(id);
+    return it != adjoints.end() ? it->second : adjoints.emplace(id, adjoint(operators.at(id))).first->second;
+  };
+  std::map<CanonicalRequests::Factor, TransferOperator<S>> rho_A;
+  std::vector<TwoPointTerm<S>> terms;
+  PeakSink<S> sink{grid, zero_tol, {}, {}, {}};
+  for (const auto i : range0(group.functions.size())) {
+    const auto &A = group.left[i];
+    if (!rho_A.contains(A)) rho_A.emplace(A, density_times(shell, op(A)));
+    terms.push_back({&rho_A.at(A), &op(group.right[i])});
+    sink.peaks.push_back(&peaks[group.functions[i]]);
+  }
+  shell_two_point(shell, transfer, terms, sink);
+}
+
 template<scalar S>
 [[nodiscard]] std::vector<PsfEntry> calculate_psfs(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
                                                    const std::vector<OperatorTuple> &requests, const Symmetry<S> &Sym,
                                                    const std::optional<LogGrid> &grid, const double zero_tol) {
-  using Factor = CanonicalRequests::Factor;
   std::map<OperatorId, Transfer> transfers;
   for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
   const CanonicalRequests canonical(requests, canonical_forms(anderson.U), transfers);
   const auto &functions = canonical.functions;
-  std::map<Factor, std::vector<std::size_t>> averages; // indices of the functions of one operator
-  std::map<Factor, std::vector<std::size_t>> pairs;    // and of two operators, by the first one
+  std::vector<std::size_t> averages; // functions of one operator
+  std::map<Transfer, TwoPointGroup> groups;
   OperatorSet<S> needed;
-  std::set<OperatorId> adjoints;
   for (const auto k : range0(functions.size())) {
     const auto &factors = functions[k];
     if (factors.size() > max_implemented_operators) throw std::logic_error("mpnrg: PSF with more than two operators.");
-    (factors.size() == 1 ? averages : pairs)[factors.front()].push_back(k);
-    for (const auto &[id, is_adjoint] : factors) {
-      needed.try_emplace(id, anderson.canonical.at(id));
-      if (is_adjoint) adjoints.insert(id);
+    for (const auto &id : factors | ranges::views::keys) needed.try_emplace(id, anderson.canonical.at(id));
+    const auto &A = factors.front();
+    if (factors.size() == 1) {
+      averages.push_back(k);
+      continue;
     }
+    const auto &B = factors.back();
+    const auto transfer = transfers.at(A.first);
+    auto &group = groups[A.second ? -transfer : transfer];
+    group.functions.push_back(k);
+    group.left.push_back(A);
+    group.right.emplace_back(B.first, !B.second && !is_hermitian(B.first));
   }
   std::vector<S> sums(functions.size(), S{});
   std::vector<PeakCollector<S>> peaks(functions.size(), PeakCollector<S>(grid, zero_tol));
@@ -170,15 +231,12 @@ template<scalar S>
     const auto shell = snapshot.shell(N); // the only shell in memory
     replay.advance(shell.diag, shell.substruct);
     if (ranges::all_of(shell.diag.eigs(), [](const auto &eig) { return eig.Drange().empty(); })) continue;
-    OperatorSet<S> adjoint_operators;
-    for (const auto &id : adjoints) adjoint_operators.emplace(id, adjoint(replay.at(id)));
-    const auto op = [&](const Factor &f) -> const TransferOperator<S> & { return f.second ? adjoint_operators.at(f.first) : replay.at(f.first); };
-    for (const auto &[factor, indices] : averages)
-      for (const auto k : indices) sums[k] += shell_expectation(shell, op(factor));
-    for (const auto &[factor, indices] : pairs) {
-      const auto rho_A = density_times(shell, op(factor));
-      for (const auto k : indices) shell_two_point(shell, rho_A, op(functions[k].back()), peaks[k]);
+    for (const auto k : averages) {
+      const auto &[id, is_adjoint] = functions[k].front();
+      const S sum = shell_expectation(shell, replay.at(id));
+      sums[k] += is_adjoint ? conj_me(sum) : sum;
     }
+    for (const auto &[transfer, group] : groups) add_shell(shell, replay.operators(), transfer, group, grid, zero_tol, peaks);
   }
 
   std::vector<PsfEntry> entries;

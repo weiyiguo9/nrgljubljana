@@ -239,6 +239,81 @@ template <std::size_t Rank, typename Weight = double> class SparseHistogram {
   std::array<Weight, std::size_t{1} << Rank> clamped_{}; // indexed by the set of clamped axes (element 0 unused)
 };
 
+// Positions of several energies on the grid, shared by all peaks at these energies
+class LocatedEnergies {
+ public:
+  struct Position {
+    std::uint32_t lower, upper; // position in the array of all bins, b + M; equal if the peak is not divided
+    double lower_fraction, upper_fraction;
+  };
+
+  void locate(const LogGrid &grid, const std::vector<double> &energies, const double zero_tol) {
+    positions_.resize(energies.size());
+    clamped_.clear();
+    for (std::size_t i = 0; i < energies.size(); i++) {
+      const auto l     = grid.locate(energies[i], zero_tol);
+      const auto array = [&grid](const int bin) { return static_cast<std::uint32_t>(bin + grid.M()); };
+      const bool two   = l.size == 2;
+      positions_[i]    = {array(l[0].bin), array(l[two ? 1 : 0].bin), l[0].fraction, two ? l[1].fraction : 0.0};
+      if (l.clamped) clamped_.push_back(i);
+    }
+  }
+  [[nodiscard]] const std::vector<Position> &positions() const { return positions_; }
+  [[nodiscard]] const std::vector<std::size_t> &clamped() const { return clamped_; } // indices of the energies beyond the grid
+
+ private:
+  std::vector<Position> positions_;
+  std::vector<std::size_t> clamped_;
+};
+
+// Histogram with one axis for large numbers of peaks. All bins are in memory; those that received a nonzero weight are marked as
+// occupied.
+template <typename Weight = double> class DenseHistogram {
+ public:
+  explicit DenseHistogram(LogGrid grid) : grid_(std::move(grid)), values_(grid_.num_bins()), occupied_(grid_.num_bins(), 0) {}
+
+  [[nodiscard]] const LogGrid &grid() const { return grid_; }
+
+  // Adds the weights weight(i) at the energies number i.
+  template <typename F> void add(const LocatedEnergies &energies, F &&weight) {
+    const auto *positions = energies.positions().data();
+    const auto size       = energies.positions().size();
+    Weight sum{};
+    for (std::size_t i = 0; i < size; i++) {
+      const Weight w = weight(i);
+      if (w == Weight{}) continue;
+      const auto &p = positions[i];
+      values_[p.lower] += w * p.lower_fraction;
+      values_[p.upper] += w * p.upper_fraction;
+      occupied_[p.lower] = occupied_[p.upper] = 1;
+      sum += w;
+    }
+    total_ += sum;
+    for (const auto i : energies.clamped()) clamped_ += weight(i);
+  }
+  void add(const double energy, const Weight &weight, const double zero_tol) {
+    LocatedEnergies e;
+    e.locate(grid_, {energy}, zero_tol);
+    add(e, [&weight](std::size_t) { return weight; });
+  }
+
+  [[nodiscard]] Weight total_weight() const { return total_; }
+  [[nodiscard]] Weight clamped_weight() const { return clamped_; }
+  // Occupied bins, each with its index
+  [[nodiscard]] std::vector<std::pair<int, Weight>> bins() const {
+    std::vector<std::pair<int, Weight>> result;
+    for (std::size_t i = 0; i < values_.size(); i++)
+      if (occupied_[i]) result.emplace_back(static_cast<int>(i) - grid_.M(), values_[i]);
+    return result;
+  }
+
+ private:
+  LogGrid grid_;
+  std::vector<Weight> values_; // at b + M
+  std::vector<unsigned char> occupied_;
+  Weight total_{}, clamped_{};
+};
+
 // Unbinned (exact pole) representation.
 template <std::size_t Rank, typename Weight = double> class PoleList {
   static_assert(Rank >= 1 && Rank <= 3, "PoleList supports 1, 2 or 3 axes");

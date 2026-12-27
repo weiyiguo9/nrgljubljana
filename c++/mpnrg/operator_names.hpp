@@ -56,6 +56,7 @@ inline constexpr std::array<Leg, 4> all_legs{Leg{Spin::up, false}, Leg{Spin::dow
 inline const OperatorId pair_id = "pair"; // d_down d_up
 inline const OperatorId flip_id = "flip"; // d^dag_down d_up
 // These two names are internal; they are not accepted in a request.
+[[nodiscard]] inline bool is_hermitian(const OperatorId &canonical) { return canonical == n_id(Spin::up) || canonical == n_id(Spin::down); }
 
 // O = coefficient C or O = coefficient C^dag, where C is the canonical operator 'id'. The coefficients are real.
 struct CanonicalForm {

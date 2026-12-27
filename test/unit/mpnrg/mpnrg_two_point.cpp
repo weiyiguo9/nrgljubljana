@@ -164,6 +164,48 @@ TYPED_TEST(MpnrgTwoPoint, shells) {
   EXPECT_GT(other_index, 1e-5) << "the test does not depend on the index of the energy";
 }
 
+// Several functions with common transitions in one call give the same peaks as each of them alone.
+TYPED_TEST(MpnrgTwoPoint, common_transitions) {
+  using S = TypeParam;
+  const Shells<S> data({20, 24, 0});
+  const auto &chain = data.chain;
+  const auto operators = make_anderson_operators(chain.seed_operators, chain.seed).operators;
+  const std::vector<std::pair<OperatorId, OperatorId>> functions{{"d_up", "ddag_up"}, {"d_up", "qdag_up"}, {"q_up", "ddag_up"}, {"q_up", "qdag_up"}};
+  OperatorSet<S> needed;
+  for (const auto &name : {"d_up", "ddag_up", "q_up", "qdag_up"}) needed.emplace(name, operators.at(name));
+  const std::optional<LogGrid> grid(LogGrid(5, 1e-3, 0.8)); // some peaks lie beyond the grid
+  const double zero_tol = 1e-9;
+  std::vector<PeakCollector<S>> together(functions.size(), PeakCollector<S>(grid, zero_tol)), alone = together;
+  Replay<S> replay(*chain.sym, needed, chain.seed);
+  for (const auto &shell : data.shells) {
+    replay.advance(shell.diag, shell.substruct);
+    OperatorSet<S> rho_A, B_adjoint;
+    for (const auto &[A, B] : functions) {
+      rho_A.try_emplace(A, density_times(shell, replay.at(A)));
+      B_adjoint.try_emplace(B, adjoint(replay.at(B)));
+    }
+    std::vector<TwoPointTerm<S>> terms;
+    PeakSink<S> sink{grid, zero_tol, {}, {}, {}};
+    for (const auto k : range0(functions.size())) {
+      const auto &[A, B] = functions[k];
+      terms.push_back({&rho_A.at(A), &B_adjoint.at(B)});
+      sink.peaks.push_back(&together[k]);
+      shell_two_point(shell, rho_A.at(A), replay.at(B), alone[k]);
+    }
+    shell_two_point(shell, Transfer{-1, -1}, terms, sink);
+    EXPECT_THROW(shell_two_point(shell, Transfer{-1, 1}, terms, sink), std::invalid_argument);
+  }
+  double difference = 0;
+  for (const auto k : range0(functions.size())) {
+    const auto a = together[k].entry({"d_up", "ddag_up"}), b = alone[k].entry({"d_up", "ddag_up"});
+    ASSERT_EQ(a.bins, b.bins);
+    EXPECT_GT(std::abs(a.clamped_weight.at(0)), 1e-6);
+    difference = std::max({difference, std::abs(a.total_weight - b.total_weight), std::abs(a.clamped_weight.at(0) - b.clamped_weight.at(0))});
+    for (const auto i : range0(a.weights.size())) difference = std::max(difference, std::abs(a.weights[i] - b.weights[i]));
+  }
+  check("functions calculated together - alone", difference, 1e-13);
+}
+
 // Splitting B in slices and adding them again changes nothing: the later refinement of PSFs with more operators relies on this.
 TYPED_TEST(MpnrgTwoPoint, starts_at_a_later_shell) {
   using S = TypeParam;

@@ -143,6 +143,8 @@ The defaults are $n_{\rm dec}=16$ (`mpnrg_bins`), $\varepsilon_{\min}=T/20$ (`mp
 16 at strong interaction. The points do not depend on `mpnrg_emax` and, for the same `T`, on `z`, so
 that weights can be averaged over `z`.
 
+Discarded states whose weight in the density matrix is below $10^{-30}$ are omitted.
+
 `mpnrg_poles=true` writes all peaks with their exact energies instead. The number of peaks is that of the nonzero matrix elements, so
 use it for tests with small `keep` only.
 

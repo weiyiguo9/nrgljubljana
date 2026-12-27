@@ -349,6 +349,54 @@ TEST(SparseHistogram, MergeAndSortedOrder) {
   EXPECT_EQ(doubled.size(), a.size());
 }
 
+// The same peaks one by one, in rows with shared positions, and in the sparse histogram
+TEST(DenseHistogram, EqualsSparseHistogram) {
+  using Weight = std::complex<double>;
+  const LogGrid grid(3, 1e-6, 1.0);
+  const double zero_tol = 1e-9;
+  std::mt19937_64 gen(99);
+  std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+  SparseHistogram<1, Weight> sparse(grid);
+  DenseHistogram<Weight> single(grid), rows(grid);
+  EXPECT_TRUE(rows.bins().empty());
+  LocatedEnergies located;
+  for (int row = 0; row < 50; row++) {
+    // All kinds of positions: inside, at grid points, below the grid, zero, beyond the grid; the length of the rows varies.
+    std::vector<double> E{0.0, 1e-10, -3e-8, grid.energy(4), grid.energy(-7), 1.5, -2.0};
+    std::vector<Weight> w;
+    for (int i = 0; i < row; i++) E.push_back(random_energies<1>(gen)[0]);
+    for (std::size_t i = 0; i < E.size(); i++) w.emplace_back(uniform(gen), uniform(gen));
+    located.locate(grid, E, zero_tol);
+    rows.add(located, [&w](const std::size_t i) { return w[i]; });
+    for (std::size_t i = 0; i < E.size(); i++) {
+      sparse.add({E[i]}, w[i], zero_tol);
+      single.add(E[i], w[i], zero_tol);
+    }
+  }
+  EXPECT_GT(std::abs(sparse.clamped_weight()), 0.1);
+  for (const auto &h : {single, rows}) {
+    EXPECT_NEAR(std::abs(h.total_weight() - sparse.total_weight()), 0.0, 1e-12);
+    EXPECT_NEAR(std::abs(h.clamped_weight() - sparse.clamped_weight()), 0.0, 1e-12);
+    const auto bins = h.bins();
+    const auto expected = sparse.sorted_bins();
+    ASSERT_EQ(bins.size(), expected.size());
+    for (std::size_t i = 0; i < bins.size(); i++) {
+      EXPECT_EQ(bins[i].first, expected[i].first[0]);
+      EXPECT_NEAR(std::abs(bins[i].second - expected[i].second), 0.0, 1e-12);
+    }
+  }
+}
+
+TEST(DenseHistogram, OccupiedBins) {
+  const LogGrid grid(1, 1.0, 100.0); // points 1, 10, 100
+  DenseHistogram<double> h(grid);
+  h.add(5.0, 0.0, 0.0); // a zero weight does not occupy a bin
+  h.add(-1.0, 2.0, 0.0);
+  h.add(-1.0, -2.0, 0.0); // a sum of zero does
+  h.add(10.0, 3.0, 0.0);
+  EXPECT_EQ(h.bins(), (std::vector<std::pair<int, double>>{{-1, 0.0}, {2, 3.0}}));
+}
+
 TEST(SparseHistogram, MergeRequiresSameGrid) {
   SparseHistogram<1> h(LogGrid(8, 1e-3, 1.0));
   for (const auto &other : {LogGrid(4, 1e-3, 1.0), LogGrid(8, 1e-4, 1.0), LogGrid(8, 1e-3, 2.0)})
