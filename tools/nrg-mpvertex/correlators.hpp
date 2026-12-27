@@ -99,6 +99,17 @@ inline constexpr std::array<SpinConfiguration, 6> spin_configurations{{
   return fmt::format("{},{},{},{}", spin_name(spins[0]), spin_name(spins[1]), spin_name(spins[2]), spin_name(spins[3]));
 }
 
+// Short name for the command line, e.g. "uudd".
+[[nodiscard]] inline std::string short_name(const SpinConfiguration &spins) {
+  std::string name;
+  for (const auto spin : spins) name += spin == Spin::up ? 'u' : 'd';
+  return name;
+}
+
+// Selected spin components of the vertex, as positions in spin_configurations in increasing order.
+using Components = std::vector<std::size_t>;
+inline const Components all_components{0, 1, 2, 3, 4, 5};
+
 // Bare vertex without the factor 1/2 of the Keldysh components, Eqs. (93) and (101).
 [[nodiscard]] inline double bare_vertex(const SpinConfiguration &s, const double U) {
   if (s[0] == s[1] && s[2] == s[3] && s[0] != s[2]) return U;
@@ -159,8 +170,8 @@ struct K1Correlator {
 
 inline constexpr int supported_rank = 2; // largest number of operators in a PSF that the evaluation can use
 
-// All PSFs with at most 'rank' operators that the evaluation needs, without repetitions, expectation values first.
-[[nodiscard]] inline std::vector<OperatorNames> required_psfs(const int rank = supported_rank) {
+// All PSFs with at most 'rank' operators that the evaluation needs for the given spin components of the vertex, without repetitions, expectation values first.
+[[nodiscard]] inline std::vector<OperatorNames> required_psfs(const int rank = supported_rank, const Components &components = all_components) {
   if (rank != 2) throw std::invalid_argument(fmt::format("The evaluation with PSFs of {} operators is not available, only with 2.", rank));
   std::vector<OperatorNames> result;
   std::set<OperatorNames> known;
@@ -174,8 +185,8 @@ inline constexpr int supported_rank = 2; // largest number of operators in a PSF
     for (const auto &correlator : {c.G, c.F_L, c.F_R, c.I}) correlators.push_back(correlator);
   }
   for (const auto channel : all_channels)
-    for (const auto &spins : spin_configurations)
-      if (const auto correlator = k1_operators(channel, spins); !correlator.empty()) correlators.push_back(correlator);
+    for (const auto c : components)
+      if (const auto correlator = k1_operators(channel, spin_configurations.at(c)); !correlator.empty()) correlators.push_back(correlator);
   for (const auto &correlator : correlators)
     for (const auto &op : correlator)
       if (has_expectation_value(op.name)) add({op.name});
@@ -185,10 +196,13 @@ inline constexpr int supported_rank = 2; // largest number of operators in a PSF
 }
 
 // One PSF per line, operators in the order of the trace.
-inline void write_request(const std::string &path, const int rank = supported_rank) {
-  const auto psfs = required_psfs(rank);
+inline void write_request(const std::string &path, const int rank = supported_rank, const Components &components = all_components) {
+  const auto psfs = required_psfs(rank, components);
+  std::vector<std::string> spins;
+  for (const auto c : components) spins.push_back(short_name(spin_configurations.at(c)));
   std::ofstream file(path);
-  file << "# PSFs for nrg-mpvertex, at most " << rank << " operators, " << supported_interaction << "\n"
+  file << "# PSFs for nrg-mpvertex, at most " << rank << " operators, " << supported_interaction << ", spin components "
+       << fmt::format("{}", fmt::join(spins, ",")) << "\n"
        << "# One PSF per line, operators in the order of the trace. A single operator requests its expectation value.\n";
   for (const auto &names : psfs) file << fmt::format("{}\n", fmt::join(names, " "));
   file.close();

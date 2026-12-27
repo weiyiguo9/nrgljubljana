@@ -32,9 +32,10 @@ enum class Merge {
 
 struct VertexMesh {
   Channel channel = Channel::t;    // parametrization, Eq. (138)
-  std::vector<int> fermionic;      // nu and nu' in lattice units
-  std::vector<int> transfer;       // omega in lattice units
-  double unit = 0.0;               // energy of one lattice unit
+  std::vector<int> fermionic;       // nu in lattice units
+  std::vector<int> fermionic_prime; // nu'
+  std::vector<int> transfer;        // omega
+  double unit = 0.0;                // energy of one lattice unit
 };
 
 struct SpinResult {
@@ -45,6 +46,7 @@ struct SpinResult {
 
 struct FormalismResult {
   bool keldysh = false;
+  Components components;                             // spin components of the vertex; the others are absent from all maps below
   std::vector<double> fermionic, bosonic;            // frequencies omega_n (not i omega_n) or real frequencies
   std::array<SpinResult, 2> spins;                   // up, down
   // K_1^r(omega_r) of Eq. (138) for the bosonic frequencies: sign * G[contact, contact](-omega_r), Keldysh indices of the contacts
@@ -57,7 +59,7 @@ struct FormalismResult {
   std::array<std::vector<int>, 3> transfer; // [channel] -> omega_r in lattice units, in increasing order
   std::map<std::pair<Channel, std::size_t>, std::vector<Block>> vertex_k1; // [channel, position in spin_configurations][position in 'transfer']
 
-  [[nodiscard]] bool has_vertex() const { return !mesh.fermionic.empty() && !mesh.transfer.empty(); }
+  [[nodiscard]] bool has_vertex() const { return !mesh.fermionic.empty() && !mesh.fermionic_prime.empty() && !mesh.transfer.empty(); }
 };
 
 // All sums of an element of a and one of b, in increasing order and without repetitions.
@@ -85,7 +87,7 @@ struct FormalismResult {
   const auto coefficient = [r, &mesh](const int nu, const int nu_prime, const int omega) {
     return transfer_frequency(r, leg_frequencies(mesh.channel, nu, nu_prime, omega));
   };
-  return distinct_sums(distinct_sums(scaled(mesh.fermionic, coefficient(1, 0, 0)), scaled(mesh.fermionic, coefficient(0, 1, 0))),
+  return distinct_sums(distinct_sums(scaled(mesh.fermionic, coefficient(1, 0, 0)), scaled(mesh.fermionic_prime, coefficient(0, 1, 0))),
                        scaled(mesh.transfer, coefficient(0, 0, 1)));
 }
 
@@ -98,17 +100,17 @@ class VertexSlice {
   VertexSlice(const FormalismResult &result, const std::size_t transfer) : result_(result) {
     const auto &mesh = result.mesh;
     const int omega  = mesh.transfer.at(transfer);
-    const auto size  = static_cast<::Eigen::Index>(mesh.fermionic.size());
+    const auto rows = static_cast<::Eigen::Index>(mesh.fermionic.size()), columns = static_cast<::Eigen::Index>(mesh.fermionic_prime.size());
     for (const auto r : all_channels) {
       const auto &frequencies = result.transfer[static_cast<std::size_t>(r)];
       const int smallest      = frequencies.front();
       std::vector<int> position(static_cast<std::size_t>(frequencies.back() - smallest) + 1, -1);
       for (std::size_t i = 0; i < frequencies.size(); i++) position[static_cast<std::size_t>(frequencies[i] - smallest)] = static_cast<int>(i);
       auto &table = positions_[static_cast<std::size_t>(r)];
-      table.resize(size, size);
-      for (::Eigen::Index j = 0; j < size; j++)
-        for (::Eigen::Index i = 0; i < size; i++) {
-          const auto legs = leg_frequencies(mesh.channel, mesh.fermionic[static_cast<std::size_t>(i)], mesh.fermionic[static_cast<std::size_t>(j)], omega);
+      table.resize(rows, columns);
+      for (::Eigen::Index j = 0; j < columns; j++)
+        for (::Eigen::Index i = 0; i < rows; i++) {
+          const auto legs = leg_frequencies(mesh.channel, mesh.fermionic[static_cast<std::size_t>(i)], mesh.fermionic_prime[static_cast<std::size_t>(j)], omega);
           table(i, j)     = position[static_cast<std::size_t>(transfer_frequency(r, legs) - smallest)];
         }
     }
@@ -116,8 +118,9 @@ class VertexSlice {
 
   // One spin configuration and one Keldysh component, or the only component {0, 0, 0, 0} in the Matsubara formalism.
   [[nodiscard]] Table operator()(const std::size_t configuration, const LegIndices &k) const {
-    const auto size = static_cast<::Eigen::Index>(result_.mesh.fermionic.size());
-    Table sum       = Table::Constant(size, size, bare_vertex_component(spin_configurations.at(configuration), result_.U, result_.keldysh, k));
+    if (std::find(result_.components.begin(), result_.components.end(), configuration) == result_.components.end())
+      throw std::invalid_argument("This spin component of the vertex has not been calculated.");
+    Table sum = Table::Constant(positions_[0].rows(), positions_[0].cols(), bare_vertex_component(spin_configurations.at(configuration), result_.U, result_.keldysh, k));
     for (const auto r : all_channels) {
       const auto it = result_.vertex_k1.find({r, configuration});
       if (it == result_.vertex_k1.end()) continue; // vanishes for these spins
@@ -145,13 +148,14 @@ struct Options {
   Merge merge = Merge::averaged;
   std::size_t jobs = 1;
   double sum_rule_tolerance = 1e-6;
+  Components components = all_components; // spin components of the vertex
 };
 
 // Connected spectra of all correlators, one per z, or their average.
 class Spectra {
  public:
   Spectra(const PsfSet &set, const Options &options) : T_(set.header.T), U_(set.header.U), options_(options) {
-    require_psfs(set, required_psfs());
+    require_psfs(set, required_psfs(supported_rank, options.components));
     for (const auto &twist : set.twists) {
       const double residual = Mpvertex::sum_rule_residual(twist, U_);
       if (!(residual <= options.sum_rule_tolerance))
@@ -178,7 +182,7 @@ class Spectra {
       hartree_[s] = values;
     }
     for (const auto channel : all_channels)
-      for (std::size_t c = 0; c < spin_configurations.size(); c++)
+      for (const auto c : options.components)
         if (const auto correlator = k1_operators(channel, spin_configurations[c]); !correlator.empty())
           bosonic_.emplace_back(std::pair{channel, c}, average(per_twist(set, correlator, false)));
   }
@@ -250,6 +254,7 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumL
   result.bosonic   = std::move(bosonic);
   result.mesh      = std::move(mesh);
   result.U         = spectra.U();
+  result.components = spectra.options().components;
   const ::Eigen::Index size = keldysh ? 2 : 1;
 
   const auto estimates = spectra.estimates();
@@ -317,19 +322,39 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumL
   return result;
 }
 
-// Matsubara frequencies omega_n = (2n+1) pi T, n = -points...points-1, and 2 m pi T, m = -points...points. The vertex has nu and nu' with
-// n = -vertex_points...vertex_points-1 and the transfer frequencies 2 m pi T for the given m.
-[[nodiscard]] inline FormalismResult evaluate_matsubara(const Spectra &spectra, const int points, const int vertex_points = 0,
-                                                        const std::vector<int> &transfer = {0}, const Channel channel = Channel::t) {
-  if (points < 1 || vertex_points < 0) throw std::invalid_argument("The number of Matsubara frequencies must be positive.");
+// Frequencies of the vertex: nu = (2n+1) pi T, nu' = (2n'+1) pi T and omega = 2 m pi T, given by the integers n, n' and m.
+[[nodiscard]] inline VertexMesh matsubara_vertex_mesh(const double T, const std::vector<int> &n, const std::vector<int> &n_prime,
+                                                      const std::vector<int> &transfer, const Channel channel = Channel::t) {
+  VertexMesh mesh{channel, {}, {}, {}, std::numbers::pi * T};
+  for (const int i : n) mesh.fermionic.push_back(2 * i + 1);
+  for (const int i : n_prime) mesh.fermionic_prime.push_back(2 * i + 1);
+  for (const int m : transfer) mesh.transfer.push_back(2 * m);
+  return mesh;
+}
+
+// The integers -points...points-1, which give the frequencies symmetric about zero.
+[[nodiscard]] inline std::vector<int> symmetric_range(const int points) {
+  std::vector<int> n;
+  for (int i = -points; i < points; i++) n.push_back(i);
+  return n;
+}
+
+// Matsubara frequencies omega_n = (2n+1) pi T, n = -points...points-1, and 2 m pi T, m = -points...points.
+[[nodiscard]] inline FormalismResult evaluate_matsubara(const Spectra &spectra, const int points, VertexMesh mesh) {
+  if (points < 1) throw std::invalid_argument("The number of Matsubara frequencies must be positive.");
   const double unit = std::numbers::pi * spectra.T();
   std::vector<double> fermionic, bosonic;
-  for (int n = -points; n < points; n++) fermionic.push_back((2 * n + 1) * unit);
+  for (const int n : symmetric_range(points)) fermionic.push_back((2 * n + 1) * unit);
   for (int m = -points; m <= points; m++) bosonic.push_back(2 * m * unit);
-  VertexMesh mesh{channel, {}, {}, unit};
-  for (int n = -vertex_points; n < vertex_points; n++) mesh.fermionic.push_back(2 * n + 1);
-  for (const int m : transfer) mesh.transfer.push_back(2 * m);
   return evaluate(spectra, matsubara_evaluator(spectra), false, std::move(fermionic), std::move(bosonic), std::move(mesh));
+}
+
+// The same with n and n' = -vertex_points...vertex_points-1 for the vertex.
+[[nodiscard]] inline FormalismResult evaluate_matsubara(const Spectra &spectra, const int points, const int vertex_points = 0,
+                                                        const std::vector<int> &transfer = {0}, const Channel channel = Channel::t) {
+  if (vertex_points < 0) throw std::invalid_argument("The number of Matsubara frequencies must be positive.");
+  const auto n = symmetric_range(vertex_points);
+  return evaluate_matsubara(spectra, points, matsubara_vertex_mesh(spectra.T(), n, n, transfer, channel));
 }
 
 // Real frequencies. The vertex has nu and nu' = -vertex_points...vertex_points times 'spacing' and the given multiples of it as transfer.
@@ -337,11 +362,12 @@ using Evaluator = std::function<std::vector<std::vector<Sample>>(const SpectrumL
                                                       const int vertex_points = 0, const double spacing = 0.0, const std::vector<int> &transfer = {0},
                                                       const Channel channel = Channel::t) {
   if (omega.empty()) throw std::invalid_argument("The mesh of real frequencies is empty.");
-  VertexMesh mesh{channel, {}, {}, spacing};
+  VertexMesh mesh{channel, {}, {}, {}, spacing};
   if (vertex_points > 0) {
     if (!(spacing > 0.0)) throw std::invalid_argument("The mesh of the vertex must have a positive spacing.");
     for (int n = -vertex_points; n <= vertex_points; n++) mesh.fermionic.push_back(n);
-    mesh.transfer = transfer;
+    mesh.fermionic_prime = mesh.fermionic;
+    mesh.transfer        = transfer;
   }
   return evaluate(spectra, keldysh_evaluator(spectra, broadening), true, omega, omega, std::move(mesh));
 }

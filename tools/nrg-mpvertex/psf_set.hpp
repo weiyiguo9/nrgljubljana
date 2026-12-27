@@ -169,7 +169,7 @@ inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &re
   for (const auto &twist : set.twists)
     for (const auto &names : required)
       if (!twist.entries.contains(names)) missing += fmt::format("\n  z={}: {}", twist.z, fmt::join(names, " "));
-  if (!missing.empty()) throw std::runtime_error("PSFs are missing (nrg-mpvertex --request writes the list of all that are needed):" + missing);
+  if (!missing.empty()) throw std::runtime_error("PSFs are missing (nrg-mpvertex --request writes the list of all that are needed; the options that select parts of the vertex must be the same as there):" + missing);
 }
 
 // Twists that are equally weighted in the average must be equally spaced, modulo 1.

@@ -305,14 +305,38 @@ TEST(Vertex, CrossingSymmetry) {
   }
 }
 
+// A selection of spin components, and different frequencies nu and nu', give a part of the complete result, from a part of the PSFs.
+TEST(Vertex, SelectedComponents) {
+  const Solution solution(SmallSiam::generic_model(0.4, 0.1));
+  const auto all = evaluate_matsubara(spectra_of({solution.psf_file(required_psfs())}), 1, 4, {-1, 0});
+  for (const auto &components : {Components{2}, Components{1, 4}}) {
+    const auto request = required_psfs(2, components);
+    EXPECT_LT(request.size(), required_psfs().size());
+    const auto spectra = spectra_of({solution.psf_file(request)}, {.components = components});
+    const auto part    = evaluate_matsubara(spectra, 1, matsubara_vertex_mesh(spectra.T(), {-4, 0, 3}, {-1, 2}, {-1, 0}));
+    for (const std::size_t w : {0, 1})
+      for (std::size_t c = 0; c < spin_configurations.size(); c++) {
+        if (std::find(components.begin(), components.end(), c) == components.end()) {
+          EXPECT_THROW(static_cast<void>(VertexSlice(part, w)(c, {0, 0, 0, 0})), std::invalid_argument);
+          continue;
+        }
+        const Matrix expected = VertexSlice(all, w)(c, {0, 0, 0, 0}), value = VertexSlice(part, w)(c, {0, 0, 0, 0});
+        ASSERT_EQ(value.rows(), 3);
+        ASSERT_EQ(value.cols(), 2);
+        for (const auto &[i, n] : {std::pair{0, 0}, std::pair{1, 4}, std::pair{2, 7}})
+          for (const auto &[j, m] : {std::pair{0, 3}, std::pair{1, 6}}) EXPECT_EQ(value(i, j), expected(n, m));
+      }
+  }
+}
+
 // The stored frequencies omega_r are those of the points of the mesh, without repetitions, also if the mesh is not contiguous.
 TEST(Vertex, TransferFrequencies) {
   for (const auto parametrization : all_channels) {
-    const VertexMesh mesh{parametrization, {-41, -3, 1, 7, 99}, {-10, 0, 4}, 0.1};
+    const VertexMesh mesh{parametrization, {-41, -3, 1, 7, 99}, {-5, 1, 33}, {-10, 0, 4}, 0.1};
     for (const auto r : all_channels) {
       std::set<int> expected;
       for (const int nu : mesh.fermionic)
-        for (const int nu_prime : mesh.fermionic)
+        for (const int nu_prime : mesh.fermionic_prime)
           for (const int omega : mesh.transfer) expected.insert(transfer_frequency(r, leg_frequencies(parametrization, nu, nu_prime, omega)));
       EXPECT_EQ(transfer_frequencies(r, mesh), std::vector<int>(expected.begin(), expected.end()));
       if (r == parametrization) EXPECT_EQ(transfer_frequencies(r, mesh), mesh.transfer);

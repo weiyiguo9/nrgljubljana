@@ -151,9 +151,11 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 | `<f>/<s>/{G,F_L,F_R,I}` | Correlators, one row per fermionic frequency |
 | `<f>/<s>/{Sigma_S,Sigma_L,Sigma_R}` | Self-energies including $H$, one row per fermionic frequency |
 | `<f>/<s>/{condition_G,condition_Sigma_S}` | Condition numbers, one per fermionic frequency |
-| `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins. |
+| `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins, or if they were not selected with `--spins`. |
 | `<f>/vertex/channel` | Parametrization `t`, `p` or `a` |
-| `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ (also used for $\nu'$) and transfer frequencies $\omega$ |
+| `<f>/vertex/classes`, `<f>/vertex/spins` | Names of the classes, `bare` and `K1`, that the vertex contains, and of its spin components. They are the same for all components in the file. |
+| `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ and transfer frequencies $\omega$ |
+| `<f>/vertex/nu_prime/<r>` | Frequencies $\nu'$, for the channel `<r>` of the parametrization |
 | `<f>/vertex/unit` | All frequencies in `vertex` are integer multiples of this energy: $\pi T$, or the spacing |
 | `<f>/vertex/bare/<spins>` | $\Gamma_{\rm bare}$ without the Keldysh factor $1/2$ |
 | `<f>/vertex/transfer/<r>` | The values of $\omega_r$ that occur for the frequencies $\nu,\nu',\omega$, in increasing order |
@@ -178,8 +180,8 @@ import h5py, numpy as np
 def vertex(file, spins, n):  # Matsubara frequencies; rows nu, columns nu'
     g = file["matsubara/vertex"]
     integers = lambda name: np.rint(g[name][()] / g["unit"][0]).astype(int)
-    nu, omega = integers("nu"), integers("omega")[n]
-    nu, nu_prime = nu[:, None], nu[None, :]
+    omega = integers("omega")[n]
+    nu, nu_prime = integers("nu")[:, None], integers("nu_prime/t")[None, :]
     legs = np.broadcast_arrays(nu, -nu - omega, nu_prime + omega, -nu_prime)
     result = np.full(legs[0].shape, g[f"bare/{spins}"][0], dtype=complex)
     for r, second in dict(t=1, p=2, a=3).items():  # omega_r = -(omega_1 + omega_second)

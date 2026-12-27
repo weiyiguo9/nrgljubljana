@@ -29,6 +29,14 @@ struct OutputContents {
   bool dense_vertex = false; // write also the sum of the terms of the vertex for all nu, nu' and omega
 };
 
+// Names of the classes that are contained in the vertex, and of its spin components.
+[[nodiscard]] inline std::vector<std::string> vertex_classes(const FormalismResult &) { return {"bare", "K1"}; }
+[[nodiscard]] inline std::vector<std::string> component_names(const FormalismResult &result) {
+  std::vector<std::string> names;
+  for (const auto c : result.components) names.push_back(configuration_name(spin_configurations[c]));
+  return names;
+}
+
 namespace detail {
 
 // Rows: frequencies. Columns: the elements of the blocks, for 2x2 in the order 11, 12, 21, 22.
@@ -69,20 +77,24 @@ inline void dump_formalism(H5Easy::File &file, const std::string &group, const F
     for (const int value : values) frequencies.push_back(value * unit);
     return frequencies;
   };
+  file.createDataSet(group + "/vertex/classes", vertex_classes(result));
+  file.createDataSet(group + "/vertex/spins", component_names(result));
   H5Easy::dump(file, group + "/vertex/channel", channel_name(mesh.channel));
   h5_dump_scalar(file, group + "/vertex/unit", mesh.unit);
   h5_dump_vector(file, group + "/vertex/nu", scaled(mesh.fermionic));
+  h5_dump_vector(file, group + "/vertex/nu_prime/" + channel_name(mesh.channel), scaled(mesh.fermionic_prime));
   h5_dump_vector(file, group + "/vertex/omega", scaled(mesh.transfer));
   for (const auto channel : all_channels)
     h5_dump_vector(file, group + "/vertex/transfer/" + channel_name(channel), scaled(result.transfer[static_cast<std::size_t>(channel)]));
-  for (const auto &spins : spin_configurations) h5_dump_scalar(file, group + "/vertex/bare/" + configuration_name(spins), bare_vertex(spins, result.U));
+  for (const auto c : result.components)
+    h5_dump_scalar(file, group + "/vertex/bare/" + configuration_name(spin_configurations[c]), bare_vertex(spin_configurations[c], result.U));
   for (const auto &[key, blocks] : result.vertex_k1)
     dump_blocks(file, fmt::format("{}/vertex/K1/{}/{}", group, channel_name(key.first), configuration_name(spin_configurations[key.second])), blocks);
   if (!dense_vertex) return;
   // One matrix at a time is in memory.
   for (std::size_t w = 0; w < mesh.transfer.size(); w++) {
     const VertexSlice slice(result, w);
-    for (std::size_t c = 0; c < spin_configurations.size(); c++)
+    for (const auto c : result.components)
       for (const auto &k : vertex_components(result.keldysh))
         h5_dump_matrix(file, fmt::format("{}/vertex/{}/{}{}", group, w, configuration_name(spin_configurations[c]), result.keldysh ? "/" + component_name(k) : ""),
                        slice(c, k));

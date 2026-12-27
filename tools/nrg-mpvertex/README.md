@@ -35,11 +35,14 @@ nrg-mpvertex --request FILE
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--request FILE` | | Write the list of the required PSFs and exit |
+| `--spins L` | `all` | [Spin components](#spin-components-and-frequencies) of the vertex, for example `uudd,uddu` |
 | `-o`, `--output FILE` | `mpvertex.h5` | Output file |
 | `--formalism NAME` | `both` | `matsubara`, `keldysh` or `both` |
 | `--merge NAME` | `averaged` | [Order of the average](#average-over-z) over $z$: `averaged` or `per-z` |
 | `--matsubara N` | 64 | Number of positive fermionic frequencies |
 | `--matsubara-vertex N` | 16 | Number of positive frequencies $\nu$ and $\nu'$ of the vertex; 0 omits it |
+| `--matsubara-nu L` | | Only the frequencies $\nu,\nu'=(2n+1)\pi T$ with the integers $n$ in the comma-separated list, instead of `--matsubara-vertex` |
+| `--matsubara-nu-prime L` | | The same for $\nu'$ alone |
 | `--matsubara-transfer L` | 0 | Comma-separated list of $m$ in $\omega=2m\pi T$ for the vertex |
 | `--omega-min E`, `--omega-max E` | $T/10$, 2 | Limits of the logarithmic mesh of real frequencies, which also contains 0 |
 | `--points-per-decade N` | 20 | Its density |
@@ -71,6 +74,18 @@ $-\omega$ for each $\omega$, because the responses to opposite frequencies and e
 
 The request file has one PSF per line: the operators in the order of the trace, separated by white space. `#`
 starts a comment. A single operator requests its expectation value.
+
+### Spin components and frequencies
+
+`--spins` selects components of the vertex by the spins of the four legs, `u` or `d`: `uudd`, `uddu`, `dduu`, `duud`, `uuuu` and `dddd`. The request
+then contains only the PSFs that these components need. Use the same option for the request and for the evaluation; the program stops if a PSF is missing. The other components
+are not in the output, and the program prints the components and the classes that it has written. The self-energies are always calculated for both spins.
+
+The components are related by crossing symmetry, $\Gamma_{\sigma\sigma'\sigma'\sigma}$ to $\Gamma_{\sigma\sigma\sigma'\sigma'}$ with exchanged frequencies, and
+without a magnetic field $\Gamma_{\sigma\sigma\sigma\sigma}=\Gamma_{\sigma\sigma\sigma'\sigma'}+\Gamma_{\sigma\sigma'\sigma'\sigma}$. The program does not use these relations.
+
+`--matsubara-nu 0,5` and `--matsubara-nu-prime 0` select $\nu=\pi T$ and $11\pi T$, and $\nu'=\pi T$. Negative integers select negative frequencies; write
+`--matsubara-nu=-1,0` with an equals sign.
 
 ### Checks of the input
 
@@ -138,7 +153,7 @@ IFG in [Choosing a self-energy estimator](../../docs/docs/siam-self-energy.md), 
 ### Vertex
 
 The vertex $\Gamma(\omega_1,\omega_2,\omega_3,\omega_4)$ belongs to $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$; its legs have the spins
-$\sigma_1,\ldots,\sigma_4$. The output contains the six combinations that conserve $S_z$. With PSFs of two operators (Eq. 133)
+$\sigma_1,\ldots,\sigma_4$. The output contains the six combinations that conserve $S_z$, or those selected with `--spins`. With PSFs of two operators (Eq. 133)
 
 $$
 \Gamma=\Gamma_{\rm bare}+K_1^t(\omega_t)+K_1^p(\omega_p)+K_1^a(\omega_a)+O(U^3),
@@ -173,7 +188,7 @@ Each term of the sum depends on one of the frequencies $\omega_t,\omega_p,\omega
 $K_1^r$ at each value of $\omega_r$ that occurs for the requested $\nu,\nu'$ and $\omega$. [HDF5 output](../../docs/docs/hdf5-output.md#mpvertexh5)
 shows how to add them. For 256 positive $\nu$ and 33 transfer frequencies this is 1.6 MB for both formalisms.
 
-`--dense-vertex` also writes $\Gamma$ itself, for all spins and Keldysh components. The size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
+`--dense-vertex` also writes $\Gamma$ itself, for all Keldysh components. With all six spin components the size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
 Matsubara frequencies and 1.5 kB in the Keldysh formalism, 14 GB in this example. The program calculates and writes one matrix in
 $\nu$ and $\nu'$ at a time, so the memory does not depend on the number of transfer frequencies.
 

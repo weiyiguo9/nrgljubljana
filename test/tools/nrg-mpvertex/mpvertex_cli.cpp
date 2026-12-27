@@ -187,6 +187,27 @@ TEST_F(Program, BinnedInput) {
   EXPECT_LT((symmetric - left).cwiseAbs().maxCoeff(), 0.02 * symmetric.cwiseAbs().maxCoeff());
 }
 
+TEST_F(Program, SelectedComponents) {
+  ASSERT_EQ(run("--request mpvertex_part.request --spins uudd,uuuu"), 0) << contents("mpvertex.err");
+  const auto part = read_request("mpvertex_part.request");
+  EXPECT_LT(part.size(), request.size());
+  write_psf_file("mpvertex_part.h5", Solution(model).psf_file(part));
+  ASSERT_EQ(run("--spins uudd,uuuu --matsubara-nu 5,-2 --matsubara-nu-prime 0 --dense-vertex mpvertex_part.h5"), 0) << contents("mpvertex.err");
+  EXPECT_NE(contents("mpvertex.out").find("Matsubara vertex: bare + K1 for the spins up,up,up,up up,up,down,down"), std::string::npos) << contents("mpvertex.out");
+  const H5Easy::File file("mpvertex.h5", H5Easy::File::ReadOnly);
+  EXPECT_EQ(file.getDataSet("/matsubara/vertex/spins").read<std::vector<std::string>>(), (std::vector<std::string>{"up,up,up,up", "up,up,down,down"}));
+  EXPECT_EQ(file.getDataSet("/matsubara/vertex/classes").read<std::vector<std::string>>(), (std::vector<std::string>{"bare", "K1"}));
+  const auto nu = H5Easy::load<std::vector<double>>(file, "/matsubara/vertex/nu"), nu_prime = H5Easy::load<std::vector<double>>(file, "/matsubara/vertex/nu_prime/t");
+  ASSERT_EQ(nu.size(), 2u);
+  EXPECT_NEAR(nu[0], -3.0 * std::numbers::pi * model.T, 1e-14);
+  EXPECT_NEAR(nu[1], 11.0 * std::numbers::pi * model.T, 1e-14);
+  ASSERT_EQ(nu_prime.size(), 1u);
+  EXPECT_EQ(load(file, "/matsubara/vertex/0/up,up,down,down").rows(), 2);
+  EXPECT_EQ(load(file, "/matsubara/vertex/0/up,up,down,down").cols(), 1);
+  EXPECT_FALSE(file.exist("/matsubara/vertex/bare/up,down,down,up"));
+  EXPECT_FALSE(file.exist("/matsubara/K1/p/down,down,up,up"));
+}
+
 TEST_F(Program, Rejects) {
   const auto rejected = [](const std::string &arguments, const std::string &message) {
     EXPECT_NE(run(arguments), 0) << arguments;
@@ -202,6 +223,9 @@ TEST_F(Program, Rejects) {
   rejected("--matsubara 0 mpvertex_2.h5", "--matsubara");
   rejected("--merge pooled mpvertex_2.h5", "--merge");
   rejected("--matsubara-transfer 1,,2 mpvertex_2.h5", "--matsubara-transfer");
+  rejected("--spins uudd,uddd mpvertex_2.h5", "--spins");
+  rejected("--spins , mpvertex_2.h5", "--spins");
+  rejected("--matsubara-nu 1,1 mpvertex_2.h5", "--matsubara-nu");
   rejected("--output mpvertex_2.h5 mpvertex_2.h5", "input");
 }
 

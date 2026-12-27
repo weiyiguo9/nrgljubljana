@@ -37,6 +37,8 @@ Merges PSF files written by nrg with mpnrg=psf, for one or several z, and writes
 the vertex, and the terms of the vertex up to the order U^2 to an HDF5 file.
 
  --request FILE           write the list of the required PSFs and exit
+ --spins L                spin components of the vertex, comma-separated list of uudd, uddu, dduu, duud, uuuu and dddd (u = up,
+                          d = down) for the legs 1 to 4, or all. It must be the same with --request. (all)
  -o, --output FILE        output file (mpvertex.h5)
  --formalism NAME         matsubara, keldysh or both (both)
  --merge NAME             averaged: average the correlators over z before the self-energy is estimated; per-z: average the
@@ -44,6 +46,8 @@ the vertex, and the terms of the vertex up to the order U^2 to an HDF5 file.
 Matsubara frequencies
  --matsubara N            number of positive fermionic frequencies (64)
  --matsubara-vertex N     number of positive frequencies nu and nu' of the vertex, 0 to omit it (16)
+ --matsubara-nu L         only the frequencies nu, nu' = (2n+1) pi T of the vertex with the integers n in the comma-separated list
+ --matsubara-nu-prime L   the same for nu' alone
  --matsubara-transfer L   transfer frequencies omega = 2 m pi T of the vertex, comma-separated list of m (0)
 Real frequencies
  --omega-min E, --omega-max E, --points-per-decade N
@@ -104,6 +108,26 @@ std::vector<int> integer_list(const std::string &text, const std::string &option
   }
 }
 
+std::vector<int> increasing(std::vector<int> values) {
+  std::sort(values.begin(), values.end());
+  return values;
+}
+
+Components component_list(const std::string &text) {
+  if (text == "all") return all_components;
+  Components result;
+  std::istringstream list(text + ",");
+  for (std::string name; std::getline(list, name, ',');) {
+    const auto it = std::find_if(spin_configurations.begin(), spin_configurations.end(), [&name](const auto &spins) { return short_name(spins) == name; });
+    if (it == spin_configurations.end())
+      throw std::invalid_argument("--spins needs all, or a list of uudd, uddu, dduu, duud, uuuu and dddd, not '" + text + "'");
+    result.push_back(static_cast<std::size_t>(it - spin_configurations.begin()));
+  }
+  std::sort(result.begin(), result.end());
+  result.erase(std::unique(result.begin(), result.end()), result.end());
+  return result;
+}
+
 std::vector<double> read_mesh(const std::string &path) {
   std::ifstream file(path);
   if (!file) throw std::runtime_error("Cannot read " + path);
@@ -125,6 +149,7 @@ struct Arguments {
   bool help = false, dense_vertex = false, matsubara = true, keldysh = true;
   int verbosity = 0;
   Options options;
+  std::vector<int> matsubara_nu, matsubara_nu_prime; // empty: -matsubara_vertex...matsubara_vertex-1, and as for nu
   int matsubara_points = 64, matsubara_vertex = 16, keldysh_vertex = 20, per_decade = 20;
   std::vector<int> matsubara_transfer{0}, keldysh_transfer{0};
   double omega_min = 0.0, omega_max = 2.0, spacing = 0.0; // 0: derived from T
@@ -134,7 +159,8 @@ struct Arguments {
 
 Arguments parse(const int argc, char *argv[]) {
   enum Key { request = 256, formalism, merge, matsubara, matsubara_vertex, matsubara_transfer, omega_min, omega_max, per_decade, mesh, broadening,
-             sigma, gamma, keldysh_vertex, keldysh_spacing, keldysh_transfer, channel, tolerance, dense_vertex };
+             sigma, gamma, keldysh_vertex, keldysh_spacing, keldysh_transfer, channel, tolerance, dense_vertex,
+             spins, matsubara_nu, matsubara_nu_prime };
   const option long_options[] = {
     {"request", required_argument, nullptr, request},
     {"output", required_argument, nullptr, 'o'},
@@ -143,6 +169,9 @@ Arguments parse(const int argc, char *argv[]) {
     {"matsubara", required_argument, nullptr, matsubara},
     {"matsubara-vertex", required_argument, nullptr, matsubara_vertex},
     {"matsubara-transfer", required_argument, nullptr, matsubara_transfer},
+    {"matsubara-nu", required_argument, nullptr, matsubara_nu},
+    {"matsubara-nu-prime", required_argument, nullptr, matsubara_nu_prime},
+    {"spins", required_argument, nullptr, spins},
     {"omega-min", required_argument, nullptr, omega_min},
     {"omega-max", required_argument, nullptr, omega_max},
     {"points-per-decade", required_argument, nullptr, per_decade},
@@ -186,6 +215,9 @@ Arguments parse(const int argc, char *argv[]) {
       case matsubara: a.matsubara_points = count(value, "--matsubara", 1); break;
       case matsubara_vertex: a.matsubara_vertex = count(value, "--matsubara-vertex", 0); break;
       case matsubara_transfer: a.matsubara_transfer = integer_list(value, "--matsubara-transfer"); break;
+      case matsubara_nu: a.matsubara_nu = increasing(integer_list(value, "--matsubara-nu")); break;
+      case matsubara_nu_prime: a.matsubara_nu_prime = increasing(integer_list(value, "--matsubara-nu-prime")); break;
+      case spins: a.options.components = component_list(value); break;
       case omega_min: a.omega_min = positive(value, "--omega-min"); break;
       case omega_max: a.omega_max = positive(value, "--omega-max"); break;
       case per_decade: a.per_decade = count(value, "--points-per-decade", 1); break;
@@ -237,7 +269,7 @@ NRG::mpnrg::PsfFile read_file(const std::string &name) {
 
 void run(Arguments a) {
   if (!a.request.empty()) {
-    write_request(a.request);
+    write_request(a.request, supported_rank, a.options.components);
     return;
   }
   PsfMerger merger;
@@ -260,6 +292,9 @@ void run(Arguments a) {
   const auto setting = [&contents](const std::string &key, const auto &value) { contents.settings.emplace_back(key, fmt::format("{}", value)); };
   setting("merge", a.options.merge == Merge::averaged ? "averaged" : "per-z");
   setting("sum_rule_tolerance", a.options.sum_rule_tolerance);
+  std::vector<std::string> spins;
+  for (const auto c : a.options.components) spins.push_back(short_name(spin_configurations[c]));
+  setting("spins", fmt::format("{}", fmt::join(spins, ",")));
   if (a.keldysh) {
     setting("broadening", a.broadening.kernel == Broadening::Kernel::log_gaussian ? "log-gaussian" : "lorentzian");
     setting("sigma", a.broadening.sigma);
@@ -289,7 +324,9 @@ void run(Arguments a) {
                              "disconnected part. K1 at zero transfer frequency is not reliable.\n", d.negative_static_weight);
 
   if (a.matsubara) {
-    contents.matsubara = evaluate_matsubara(spectra, a.matsubara_points, a.matsubara_vertex, a.matsubara_transfer, a.channel);
+    const auto nu       = a.matsubara_nu.empty() ? symmetric_range(a.matsubara_vertex) : a.matsubara_nu;
+    const auto nu_prime = a.matsubara_nu_prime.empty() ? nu : a.matsubara_nu_prime;
+    contents.matsubara  = evaluate_matsubara(spectra, a.matsubara_points, matsubara_vertex_mesh(T, nu, nu_prime, a.matsubara_transfer, a.channel));
     report_condition(*contents.matsubara, "Matsubara");
   }
   if (a.keldysh) {
@@ -300,6 +337,10 @@ void run(Arguments a) {
   write_output(a.output, set, spectra, contents);
   std::cout << fmt::format("nrg-mpvertex: {} value{} of z, sum rules fulfilled to {:.3g}, output in {}\n", set.twists.size(),
                            set.twists.size() == 1 ? "" : "s", d.sum_rule_residual, a.output);
+  for (const auto &[name, result] : {std::pair{"Matsubara", &contents.matsubara}, std::pair{"Keldysh", &contents.keldysh}})
+    if (*result && (*result)->has_vertex())
+      std::cout << fmt::format("nrg-mpvertex: {} vertex: {} for the spins {}\n", name, fmt::join(vertex_classes(**result), " + "),
+                               fmt::join(component_names(**result), " "));
 }
 
 } // namespace
