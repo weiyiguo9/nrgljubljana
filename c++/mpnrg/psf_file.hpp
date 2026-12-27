@@ -97,16 +97,17 @@ inline void psf_dump_strings(H5Easy::File &file, const std::string &path, const 
 }
 
 // A table [row * columns + column] as a dataset with two dimensions.
+// ::Eigen, because the solver has a class template NRG::Eigen.
 template<typename T>
 void psf_dump_table(H5Easy::File &file, const std::string &path, const std::vector<T> &values, const std::size_t rows, const std::size_t columns) {
-  using Table = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
-  const Table table = Eigen::Map<const Table>(values.data(), static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
+  using Table = ::Eigen::Matrix<T, ::Eigen::Dynamic, ::Eigen::Dynamic, ::Eigen::RowMajor>;
+  const Table table = ::Eigen::Map<const Table>(values.data(), static_cast<::Eigen::Index>(rows), static_cast<::Eigen::Index>(columns));
   H5Easy::dump(file, path, table);
 }
 
 template<typename T>
 [[nodiscard]] std::vector<T> psf_load_table(const H5Easy::File &file, const std::string &path, const std::size_t rows, const std::size_t columns) {
-  using Table = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  using Table = ::Eigen::Matrix<T, ::Eigen::Dynamic, ::Eigen::Dynamic, ::Eigen::RowMajor>;
   psf_require(file.exist(path), fmt::format("{} is missing.", path));
   const auto table = H5Easy::load<Table>(file, path);
   psf_require(static_cast<std::size_t>(table.rows()) == rows && static_cast<std::size_t>(table.cols()) == columns,
