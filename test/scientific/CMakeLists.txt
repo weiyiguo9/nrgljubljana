@@ -51,6 +51,15 @@ add_test(NAME scientific_quench_wide_band
 set_tests_properties(scientific_quench_wide_band PROPERTIES
   LABELS scientific TIMEOUT 1200 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
 
+# Dense reference for the shell-diagonal multipoint NRG expansion; does not run nrg.
+foreach(case IN ITEMS Foundations Untruncated Truncated DecoupledTail Reference)
+  string(TOLOWER "scientific_mpnrg_oracle_${case}" test_name)
+  add_test(NAME ${test_name}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/check_mpnrg_oracle.py" ${case})
+  set_tests_properties(${test_name} PROPERTIES
+    LABELS scientific TIMEOUT 300 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
+endforeach()
+
 add_test(NAME scientific_bcft COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s tests)
 set_tests_properties(scientific_bcft PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/tools/bcft")
 list(APPEND scientific_tests scientific_bcft)
