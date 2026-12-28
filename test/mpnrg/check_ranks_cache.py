@@ -28,7 +28,7 @@ EXTRA = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
 def write_param(directory, param):
     directory.mkdir(parents=True)
     text = "[param]\n" + "".join(f"{k}={v}\n" for k, v in param.items())
-    extra = dict(EXTRA, B=0) if param["symtype"] == "QS" else EXTRA # QS has no magnetic field
+    extra = {k: v for k, v in EXTRA.items() if k != "B"} if param["symtype"] == "QS" else EXTRA # QS has no magnetic field
     (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in extra.items()))
 
 
@@ -150,15 +150,15 @@ def main():
 
     psf("too_little_memory", 3, mpnrg_memory=1e-6, error="GB of memory")
     psf("no_snapshot", 2, source="nowhere", error="is not a complete snapshot")
-    qs = dict(symtype="QS")
-    write_param(work / "init_qs", dict(PARAM, **qs))
+    qs = dict(symtype="QS", variant="EPS")
+    write_param(work / "init_qs", PARAM | qs)
     run([nrginit], work / "init_qs")
     qs_data = work / "init_qs" / "data"
     snapshot("snapshot_qs", 0, data=qs_data, **qs)
 
     def psf_qs(name, ranks=0, **settings):
         directory = work / name
-        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot="../snapshot_qs/ckpt", mpnrg_request="../request", mpnrg_bins=1, **qs) | settings
+        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot="../snapshot_qs/ckpt", mpnrg_request="../request", mpnrg_bins=1) | qs | settings
         write_param(directory, param)
         shutil.copy(qs_data, directory)
         return run(([*mpiexec, ranks] if ranks else []) + [nrg], directory)
@@ -178,6 +178,18 @@ def main():
         found = re.search(r"^mpnrg: (\d+) of (\d+) functions of three and four operators are in ", log, flags=re.M)
         assert found and found[1] == found[2] != "0", log
         same(name, "qs_serial")
+    # The same model without magnetic field with QSZ: nothing is taken from the entries of the QS runs.
+    EXTRA["B"] = 0
+    write_param(work / "init_zero_field", PARAM)
+    run([nrginit], work / "init_zero_field")
+    zero_data = work / "init_zero_field" / "data"
+    snapshot("snapshot_zero_field", 0, data=zero_data)
+    assert cached(psf_qs("qs_fill_alone", mpnrg_cache="../cache_qs")) == 0
+    directory = work / "qsz_after_qs"
+    write_param(directory, dict(PARAM, mpnrg="psf", mpnrg_snapshot="../snapshot_zero_field/ckpt", mpnrg_request="../request", mpnrg_bins=1,
+                                mpnrg_cache="../cache_qs"))
+    shutil.copy(zero_data, directory)
+    assert cached(run([nrg], directory)) == 0
     print("mpnrg ranks and cache: OK")
 
 
