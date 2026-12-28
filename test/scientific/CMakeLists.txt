@@ -61,7 +61,7 @@ foreach(case IN ITEMS Foundations Untruncated Truncated DecoupledTail Reference)
 endforeach()
 
 # Partial spectral functions of one and two operators from chains solved by nrg, against that reference and FDM.
-foreach(case IN ITEMS real complex low_temperature high_temperature untruncated ninit1_bandrescale noninteracting attractive)
+foreach(case IN ITEMS real complex low_temperature high_temperature untruncated ninit1_bandrescale noninteracting attractive qs qs_complex)
   set(test_name "scientific_mpnrg_psf_${case}")
   add_test(NAME ${test_name}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_psf.py" --nrg $<TARGET_FILE:nrg>
@@ -71,7 +71,7 @@ foreach(case IN ITEMS real complex low_temperature high_temperature untruncated 
 endforeach()
 
 # The same for three and four operators.
-foreach(case IN ITEMS real complex more_shells untruncated)
+foreach(case IN ITEMS real complex more_shells untruncated qs qs_complex qs_untruncated)
   set(test_name "scientific_mpnrg_multipoint_${case}")
   add_test(NAME ${test_name}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_multipoint.py" --nrg $<TARGET_FILE:nrg>
@@ -89,7 +89,7 @@ nrgljubljana_apply_strict_floating_point(exact_vertex)
 add_executable(keldysh_correlators keldysh_correlators.cc)
 target_link_libraries(keldysh_correlators nrgljubljana_c project_warnings Threads::Threads)
 nrgljubljana_apply_strict_floating_point(keldysh_correlators)
-foreach(case IN ITEMS poles kondo four_point four_point_truncated)
+foreach(case IN ITEMS poles kondo four_point four_point_qs four_point_truncated)
   set(test_name "scientific_mpnrg_vertex_${case}")
   add_test(NAME ${test_name}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_vertex.py" --nrg $<TARGET_FILE:nrg>

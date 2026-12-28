@@ -10,6 +10,8 @@ For each case: mpnrg=snapshot run, which also writes the shells to raw.h5, then 
 2. The same results if the memory limit divides the calculation into several passes.
 3. Without truncation, the exact energies (mpnrg_poles) against the dense expansion, and an error message with truncation.
 
+The cases qs... calculate the functions with symtype=QS, see validate_mpnrg_psf.py.
+
 The dense expansion stores composite operators with two energies, so the chains are short and the grids coarse. Complex density matrices:
 see the remark in validate_mpnrg_psf.py, and test/unit/mpnrg/mpnrg_multi_point.cpp.
 """
@@ -28,7 +30,7 @@ import h5text
 from mpnrg_oracle.binning import bin_poles
 from mpnrg_oracle.density import discarded_weights, reduced_density_matrices
 from mpnrg_oracle.expansion import binned_psf
-from validate_mpnrg_psf import COMPLEX_MODEL, Case, PsfFile, Report, matrix, run, shell_structure, write_param
+from validate_mpnrg_psf import QS_EXTRA, QS_PARAM, Case, PsfFile, Report, calculate_qs_snapshot, initialize, matrix, run, shell_structure, write_param
 
 PARAM = dict(symtype="QSZ", model="SIAM", variant="MAGFIELDEPS", Ninit=0, Nmax=4, Lambda=3, z=0.8, band="flat", discretization="Z", tri="old",
              keepenergy=-1, keep=20, T=0.3, ops="A_d")
@@ -38,6 +40,9 @@ CASES = {
     "complex": Case(dict(model="phase.m", variant="", options="COMPLEX", keep=16), complex=True),
     "more_shells": Case(dict(Nmax=6, keep=12, T=0.1), dict(U=-0.5, eps=0.2)),
     "untruncated": Case(dict(Nmax=2, keep=1000), truncated=False),
+    "qs": Case(QS_PARAM | dict(keepenergy=1.9), QS_EXTRA, qs=True),
+    "qs_complex": Case(QS_PARAM | dict(model="phase.m", variant="", options="COMPLEX", keepenergy=1.5), QS_EXTRA, complex=True, qs=True),
+    "qs_untruncated": Case(QS_PARAM | dict(Nmax=1), QS_EXTRA, truncated=False, qs=True),
 }
 # Grids: the default range is that of the transitions. The other ones cut off some weight.
 GRIDS = {"default": dict(mpnrg_bins=2, mpnrg_emin=1e-2), "coarse": dict(mpnrg_bins=1), "clamped": dict(mpnrg_bins=3, mpnrg_emin=0.02, mpnrg_emax=0.5)}
@@ -76,21 +81,22 @@ d_up d_up ddag_up ddag_down
 def calculate(root: Path, case: Case, nrg: Path, nrginit: Path) -> None:
     shutil.rmtree(root, ignore_errors=True)
     param, extra = PARAM | case.param, EXTRA | case.extra
-    write_param(root / "init", param, extra)
-    if case.complex:
-        (root / "init" / "phase.m").write_text(COMPLEX_MODEL)
-    run([nrginit], root / "init")
+    initialize(root / "init", param, extra, case, nrginit)
     stage2 = dict(mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt", mpnrg_request="request")
     runs = dict(snapshot=dict(mpnrg="snapshot", resume="true", h5raw="true", h5all="true", h5U="true"))
     runs |= {name: stage2 | settings for name, settings in GRIDS.items()}
     runs |= dict(fine=stage2 | FINE, passes=stage2 | FINE, poles=stage2 | dict(mpnrg_poles="true"))
     for name, settings in runs.items():
-        directory = root / name
+        directory, data = root / name, root / "init" / "data"
+        if case.qs and name != "snapshot":
+            if name == next(iter(GRIDS)):
+                qs_settings = calculate_qs_snapshot(root, param, extra, case, nrg, nrginit)
+            settings, data = settings | qs_settings, root / "init_qs" / "data"
         if name == "passes":
             memory = float(re.search(r"in 1 pass: about (\S+) GB", (root / "fine" / "log").read_text())[1])
             settings = settings | dict(mpnrg_memory=0.6 * memory)
         write_param(directory, param | settings, extra)
-        shutil.copy(root / "init" / "data", directory)
+        shutil.copy(data, directory)
         (directory / "request").write_text("".join(" ".join(names) + "\n" for names in REQUESTS))
         if name == "poles" and case.truncated:
             result = subprocess.run([str(nrg)], cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

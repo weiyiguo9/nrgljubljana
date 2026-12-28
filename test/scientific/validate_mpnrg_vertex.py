@@ -12,6 +12,7 @@ kondo   Symmetric Anderson model below the Kondo temperature, default grid. G ag
         and fulfils the Friedel sum rule pi Gamma A(0) = 1 with the hybridization of the flat band.
 four_point            Complete vertex (--operators 4) of a chain of three sites with exact energies, all spins, against exact
                       diagonalization (exact_vertex.cc), to rounding.
+four_point_qs         The same without magnetic field, from PSFs calculated with symtype=QS.
 four_point_truncated  Complete vertex of a chain of four sites on the grid, with and without truncation, against exact diagonalization.
                       The deviations are reported. Without truncation only the bins cause them, and they decrease with finer bins.
 """
@@ -46,7 +47,8 @@ def calculate(root: Path, param: dict, extra: dict, twists: tuple, psf: dict, op
         base, param_z = root / f"z{z}", PARAM | param | dict(z=z)
         write_param(base / "init", param_z, extra)
         run([programs.nrginit], base / "init")
-        stages = dict(snapshot=dict(mpnrg="snapshot", resume="true", fdmmats="true", mats=FREQUENCIES, specd="A_d-A_d-u A_d-A_d-d", prec_xy=17),
+        fdm = dict(fdmmats="true", mats=FREQUENCIES, specd="A_d-A_d-u A_d-A_d-d", prec_xy=17) if param_z["symtype"] == "QSZ" else {}
+        stages = dict(snapshot=dict(mpnrg="snapshot", resume="true") | fdm,
                       psf=dict(mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt", mpnrg_request="../../psf.request") | psf)
         for name, settings in stages.items():
             write_param(base / name, param_z | settings, extra)
@@ -148,13 +150,18 @@ VERTEX_OPTIONS = ["--formalism", "matsubara", "--dense-vertex", "--matsubara-tra
 CHAIN = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
 
 
-def four_point(root: Path, programs: argparse.Namespace) -> None:
-    param = dict(Nmax=1, Lambda=3, keep=1000, T=0.1)
-    out = calculate(root, param, CHAIN, (0.8,), dict(mpnrg_poles="true"),
+def four_point(root: Path, programs: argparse.Namespace, settings: dict | None = None, chain: dict | None = None) -> None:
+    param = dict(Nmax=1, Lambda=3, keep=1000, T=0.1) | (settings or {})
+    chain = chain or CHAIN
+    out = calculate(root, param, chain, (0.8,), dict(mpnrg_poles="true"),
                     [*VERTEX_OPTIONS, "--matsubara-nu=-2,0", "--matsubara-nu-prime=-4,2,3"], programs, ("--operators", "4"))
     assert len(out["matsubara/vertex/spins"]) == 6 and out["matsubara/vertex/classes"] == ["bare", "K1", "K2", "K2_prime", "core"]
-    check("vertex of 3 sites, exact energies - exact diagonalization, relative", vertex_deviation(root, out, param, CHAIN, 0.8, programs), 1e-9)
+    check("vertex of 3 sites, exact energies - exact diagonalization, relative", vertex_deviation(root, out, param, chain, 0.8, programs), 1e-9)
     check("sum rules of d and q", number(out, "diagnostics/sum_rule_residual"), 1e-10)
+
+
+def four_point_qs(root: Path, programs: argparse.Namespace) -> None:
+    four_point(root, programs, dict(symtype="QS", variant="EPS"), CHAIN | dict(B=0))
 
 
 def four_point_truncated(root: Path, programs: argparse.Namespace) -> None:
@@ -171,7 +178,7 @@ def four_point_truncated(root: Path, programs: argparse.Namespace) -> None:
     assert deviations[1000, 8] < 0.5 * deviations[1000, 4], "the error of the bins must decrease"
 
 
-CASES = dict(poles=poles, kondo=kondo, four_point=four_point, four_point_truncated=four_point_truncated)
+CASES = dict(poles=poles, kondo=kondo, four_point=four_point, four_point_qs=four_point_qs, four_point_truncated=four_point_truncated)
 
 
 def main() -> None:

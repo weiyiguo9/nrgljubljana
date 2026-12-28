@@ -15,6 +15,9 @@ mpnrg=psf runs with the default grid, with the grid of the FDM spectra, and with
 Limit of the complex case: the eigenvectors and operators are complex, but the density matrices of the truncated shells are
 real, because the phase of the hybridization of a single channel can be removed and LAPACK fixes the phases of the vectors.
 test/unit/mpnrg/mpnrg_two_point.cpp uses vectors with random phases and thus complex density matrices.
+
+Cases with qs=True: the functions are calculated with symtype=QS and compared with the oracle and the FDM spectra of the QSZ calculation of the
+same model. The states are selected by their energy (keepenergy), so that both keep the same ones.
 """
 
 from __future__ import annotations
@@ -49,6 +52,12 @@ class Case:
     extra: dict = field(default_factory=dict)
     complex: bool = False
     truncated: bool = True
+    qs: bool = False
+
+
+# Without magnetic field. The number of kept states is not limited by keep.
+QS_PARAM = dict(variant="EPS", keep=1000)
+QS_EXTRA = dict(B=0)
 
 
 PARAM = dict(symtype="QSZ", model="SIAM", variant="MAGFIELDEPS", Ninit=0, Nmax=7, Lambda=3, z=0.8, band="flat", discretization="Z", tri="old",
@@ -63,6 +72,8 @@ CASES = {
     "ninit1_bandrescale": Case(dict(Ninit=1, Nmax=8, T=0.08, bandrescale=2.0, absolute="true", data_has_rescaled_energies="false")),
     "noninteracting": Case(extra=dict(U=0.0)),
     # A large fixeps separates the energies of the FDM from the corrected ones, which enter the next shell.
+    "qs": Case(QS_PARAM | dict(keepenergy=1.9), QS_EXTRA, qs=True),
+    "qs_complex": Case(QS_PARAM | dict(model="phase.m", variant="", options="COMPLEX", keepenergy=1.9), QS_EXTRA, complex=True, qs=True),
     "attractive": Case(dict(Nmax=8, T=0.03, fixeps=0.01), dict(U=-0.5, eps=0.2)),
 }
 
@@ -109,13 +120,41 @@ def run(command: list, directory: Path) -> str:
     return result.stdout
 
 
+def initialize(directory: Path, param: dict, extra: dict, case: Case, nrginit: Path) -> None:
+    write_param(directory, param, extra)
+    if case.complex:
+        (directory / "phase.m").write_text(COMPLEX_MODEL.replace("+ B spinz[d[]] ", "") if case.qs else COMPLEX_MODEL)
+    run([nrginit], directory)
+
+
+def calculate_qs_snapshot(root: Path, param: dict, extra: dict, case: Case, nrg: Path, nrginit: Path) -> dict:
+    """Snapshot with symtype=QS, for the same model as the QSZ calculation in 'snapshot'. Returns the changes of param for the second stage."""
+    settings = dict(symtype="QS", ops="A_d")
+    param = param | settings
+    initialize(root / "init_qs", param, extra, case, nrginit)
+    write_param(root / "snapshot_qs", param | dict(mpnrg="snapshot", resume="true", h5raw="true", h5all="true"), extra)
+    shutil.copy(root / "init_qs" / "data", root / "snapshot_qs")
+    run([nrg, "--checkpoint-dir", "ckpt"], root / "snapshot_qs")
+    # Both calculations must keep the same states, or a comparison is meaningless.
+    counts = []
+    for name in ("snapshot", "snapshot_qs"):
+        raw = h5text.read(root / name / "raw.h5")
+        kept = {}
+        for path in raw:
+            if path.endswith("/nrkept") and "/eigen/" in path:
+                shell, _, subspace, _ = path.split("/")
+                multiplicity = int(subspace.split("_")[1]) if name == "snapshot_qs" else 1
+                kept[shell] = kept.get(shell, 0) + multiplicity * int(raw[path].item())
+        counts.append(kept)
+    assert counts[0] == counts[1] and any(n > 20 for n in counts[0].values()), counts
+    print(f"kept states of the shells: {counts[0]}")
+    return settings | dict(mpnrg_snapshot="../snapshot_qs/ckpt")
+
+
 def calculate(root: Path, case: Case, nrg: Path, nrginit: Path) -> None:
     shutil.rmtree(root, ignore_errors=True)
     param, extra = PARAM | case.param, EXTRA | case.extra
-    write_param(root / "init", param, extra)
-    if case.complex:
-        (root / "init" / "phase.m").write_text(COMPLEX_MODEL)
-    run([nrginit], root / "init")
+    initialize(root / "init", param, extra, case, nrginit)
     spectra = dict(fdmgt="true", fdmls="true", fdmmats="true", fdmexpv="true", mats=20, specd="A_d-A_d-u A_d-A_d-d", specs="n_d-n_d", savebins="true",
                    broaden="false", reim="true", bins=BINS, emin=EMIN, discard_trim=0, discard_immediately=0, prec_xy=17, prec_custom=17, width_custom=25)
     raw = dict(h5raw="true", h5all="true", h5U="true")
@@ -123,9 +162,13 @@ def calculate(root: Path, case: Case, nrg: Path, nrginit: Path) -> None:
     runs = dict(snapshot=dict(mpnrg="snapshot", resume="true") | spectra | raw, default=stage2,
                 fdm_grid=stage2 | dict(mpnrg_bins=BINS, mpnrg_emin=EMIN), poles=stage2 | dict(mpnrg_poles="true", mpnrg_output="poles.h5"))
     for name, settings in runs.items():
-        directory = root / name
+        directory, data = root / name, root / "init" / "data"
+        if case.qs and name != "snapshot":
+            if name == "default":
+                qs_settings = calculate_qs_snapshot(root, param, extra, case, nrg, nrginit)
+            settings, data = settings | qs_settings, root / "init_qs" / "data"
         write_param(directory, param | settings, extra)
-        shutil.copy(root / "init" / "data", directory)
+        shutil.copy(data, directory)
         (directory / "request").write_text("# all tests\n\n" + "".join(" ".join(names) + "  # comment\n" for names in requests()))
         run([nrg] + (["--checkpoint-dir", "ckpt"] if name == "snapshot" else []), directory)
         assert (directory / "DONE").exists()
