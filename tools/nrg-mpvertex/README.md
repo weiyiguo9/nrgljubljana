@@ -381,6 +381,11 @@ tables of the responses, about 16 bytes times $F$ and the number of grid points 
 program took 7 s for both formalisms with `-j 3`, on an Apple M4 that was busy with other work, and needed 0.16 GB. Larger files have not been measured. Exact energies take much longer than
 bins, because the number of different energies is larger; use few frequencies.
 
+On real frequencies, $K_2$, $K_2'$ and the core have been tested with exact energies only, see [Tests](#tests). With broadening they have not been converged in `--sigma`, `--gamma`, `keep`,
+`mpnrg_bins` and the number of $z$, and have not been compared with published results. For the low-temperature example below with `keep=300`, 4 bins per decade and two values of $z$,
+$2\Gamma^{1222}_{\uparrow\uparrow\downarrow\downarrow}/U$ at zero frequencies is 6.47, and the Matsubara vertex at $\nu,\nu'=\pm\pi T$ is $6.04\thinspace U$ on average. The fluctuation-dissipation relations of the
+vertex at $\omega=0$ (Lihm et al., Eqs. 147a–c) are violated there by $0.04\thinspace U$, $0.37\thinspace U$ and $0.07\thinspace U$, where their left-hand sides reach $4.4\thinspace U$, $1.1\thinspace U$ and $0.8\thinspace U$.
+
 The error from the bins decreases with the square of the distance of the grid points if each energy is distributed on its own. If $\varepsilon_2$ is instead the sum of the grid points of
 $\varepsilon_1$ and $\varepsilon_2-\varepsilon_1$, distributed between grid points once more, it is displaced by the distance of the grid points at $\varepsilon_1$. The order is the same only if
 this distance is smaller than $T$. For a small Anderson model at the energies 0.1 to 1, the largest relative error of the core is
