@@ -93,15 +93,15 @@ template<scalar S> struct SlicedMatrix {
   [[nodiscard]] const S *slice(const int k) const { return data.data() + static_cast<std::size_t>(k - range.begin) * elements(); }
 };
 
-// The blocks are labelled by the ket subspace, as in TransferOperator, and have the same range of slices.
+// The blocks are labelled by the bra and ket subspaces, as in TransferOperator, and have the same range of slices.
 template<scalar S> struct SlicedOperator {
   Transfer transfer;
   bool fermionic = false;
   Range range;
-  std::map<Invar, SlicedMatrix<S>> blocks;
+  std::map<Twoinvar, SlicedMatrix<S>> blocks;
 
-  [[nodiscard]] const SlicedMatrix<S> *find(const Invar &ket) const {
-    const auto it = blocks.find(ket);
+  [[nodiscard]] const SlicedMatrix<S> *find(const Invar &bra, const Invar &ket) const {
+    const auto it = blocks.find(Twoinvar(bra, ket));
     return it == blocks.end() ? nullptr : &it->second;
   }
 };
@@ -140,33 +140,33 @@ template<scalar S> [[nodiscard]] double product_work(const double rows, const do
   return (is_complex<S>::value ? 8.0 : 2.0) * rows * inner * columns;
 }
 
-// Adds the slices of A^eps B, eps = E_ket - E_bra for the matrix elements of A, to C.
+// Adds the slices of scale A^eps B, eps = E_ket - E_bra for the matrix elements of A, to C.
 template<scalar S>
 void add_sliced_product(const SliceGrid &grid, const View<const S> &A, const double *E_bra, const double *E_ket, const View<const S> &B,
-                        SlicedMatrix<S> &C) {
+                        SlicedMatrix<S> &C, const double scale = 1.0) {
   for (std::size_t i = 0; i < A.rows; i++)
     for (std::size_t m = 0; m < A.columns; m++) {
       if (A(i, m) == S{}) continue;
       const S *from = B.row(m);
       for (const auto &[slice, fraction] : grid.split(E_ket[m] - E_bra[i])) {
-        const S factor = A(i, m) * fraction;
+        const S factor = A(i, m) * fraction * scale;
         S *to = C.slice(slice) + i * C.columns;
         for (std::size_t j = 0; j < B.columns; j++) to[j] += factor * from[j];
       }
     }
 }
 
-// Adds the transposed slices of C A^(-eps), eps = E_bra - E_ket for the matrix elements of A, to R: R_k(j, i) += [C A_k]_ij.
+// Adds the transposed slices of scale C A^(-eps), eps = E_bra - E_ket for the matrix elements of A, to R: R_k(j, i) += scale [C A_k]_ij.
 // C is given as its transpose.
 template<scalar S>
 void add_sliced_product_transposed(const SliceGrid &grid, const View<const S> &C_transposed, const View<const S> &A, const double *E_bra,
-                                   const double *E_ket, SlicedMatrix<S> &R) {
+                                   const double *E_ket, SlicedMatrix<S> &R, const double scale = 1.0) {
   for (std::size_t m = 0; m < A.rows; m++)
     for (std::size_t j = 0; j < A.columns; j++) {
       if (A(m, j) == S{}) continue;
       const S *from = C_transposed.row(m);
       for (const auto &[slice, fraction] : grid.split(E_bra[m] - E_ket[j])) {
-        const S factor = A(m, j) * fraction;
+        const S factor = A(m, j) * fraction * scale;
         S *to = R.slice(slice) + j * R.columns;
         for (std::size_t i = 0; i < C_transposed.columns; i++) to[i] += factor * from[i];
       }
@@ -177,13 +177,23 @@ void add_sliced_product_transposed(const SliceGrid &grid, const View<const S> &C
 template<scalar S> class SlicedPropagator {
  private:
    using T = GemmTranspose;
-   const Symmetry<S> &sym;
-   std::vector<double> odd_signs; // of the states of the added site
+   ShellAlgebra<S> algebra;
 
-   [[nodiscard]] S sign(const std::size_t i, const bool fermionic) const { return S(fermionic ? odd_signs.at(i) : 1.0); }
+   // Rows with the same 'group' combination have one common product. 'rows' of AddedSites are not sorted by it.
+   template<typename Group, typename F> void for_groups(const std::vector<AddedSites::Row> &rows, const Group group, F &&f) const {
+     std::vector<const AddedSites::Row *> sorted;
+     for (const auto &row : rows) sorted.push_back(&row);
+     std::stable_sort(sorted.begin(), sorted.end(), [group](const auto *a, const auto *b) { return a->*group < b->*group; });
+     for (auto it = sorted.begin(); it != sorted.end();) {
+       const auto end = std::find_if(it, sorted.end(), [group, i = (*it)->*group](const auto *row) { return row->*group != i; });
+       f((*it)->*group, std::vector<const AddedSites::Row *>(it, end));
+       it = end;
+     }
+   }
 
  public:
-   explicit SlicedPropagator(const Symmetry<S> &sym_) : sym(sym_), odd_signs(Propagator<S>(sym_).odd_signs()) {}
+   explicit SlicedPropagator(const Symmetry<S> &sym_) : algebra(sym_) {}
+   [[nodiscard]] const ShellAlgebra<S> &shell_algebra() const { return algebra; }
 
    // Block <bra|X|ket> of all slices between the first 'rows' and the first 'columns' states of the shell. X is given between the
    // kept states of the preceding shell.
@@ -192,44 +202,64 @@ template<scalar S> class SlicedPropagator {
      SlicedMatrix<S> result(rows, columns, X.range);
      if (result.empty()) return result;
      const auto &U_bra = diag.at(bra).U, &U_ket = diag.at(ket).U;
+     const auto nr = X.range.size();
      std::vector<S> buffer;
-     for (std::size_t i = 0; i < odd_signs.size(); i++) {
-       const auto *x = X.find(sym.ancestor(ket, i));
-       if (!x || x->empty()) continue;
-       const auto left = view<S>(U_bra.get(i)), right = view<S>(U_ket.get(i));
-       const auto nr = X.range.size();
-       buffer.assign(nr * x->rows * columns, S{});
-       add_product<S>(S(1), {x->data.data(), nr * x->rows, x->columns, x->columns}, T::none, right.part(0, columns, 0, right.columns),
-                      T::conjugate_transpose, {buffer.data(), nr * x->rows, columns, columns});
+     // U_bra(i) [sum_j factor X U_ket(j)^dagger]
+     for_groups(algebra.rows(bra, X.transfer, ket, X.fermionic), &AddedSites::Row::bra, [&](const std::size_t i, const auto &group) {
+       const auto left = view<S>(U_bra.get(i));
+       buffer.assign(nr * left.columns * columns, S{});
+       bool contributes = false;
+       for (const auto *row : group) {
+         const auto *x = X.find(algebra.ancestor(bra, i), algebra.ancestor(ket, row->ket));
+         if (!x || x->empty()) continue;
+         contributes = true;
+         const auto right = view<S>(U_ket.get(row->ket));
+         add_product<S>(S(row->factor), {x->data.data(), nr * x->rows, x->columns, x->columns}, T::none, right.part(0, columns, 0, right.columns),
+                        T::conjugate_transpose, {buffer.data(), nr * x->rows, columns, columns});
+       }
+       if (!contributes) return;
        for (std::size_t k = 0; k < nr; k++)
-         add_product<S>(sign(i, X.fermionic), left.part(0, rows, 0, left.columns), T::none,
-                        {buffer.data() + k * x->rows * columns, x->rows, columns, columns}, T::none,
-                        {result.data.data() + k * result.elements(), rows, columns, columns});
-     }
+         add_product<S>(S(1), left.part(0, rows, 0, left.columns), T::none, {buffer.data() + k * left.columns * columns, left.columns, columns, columns},
+                        T::none, {result.data.data() + k * result.elements(), rows, columns, columns});
+     });
      return result;
    }
 
    // Tr[Y X] = Tr[Y' X'] for all X' between the kept states of the preceding shell and X = forward(X'), i.e. Y' = sum U^dagger Y U.
+   // In QS, Tr[Y X] = sum_12 trace(1, 2) tr(<1||Y||2> <2||X||1>), so that the block <a1||Y'||a2> contains the ratio of the trace factors of
+   // (1, 2) and of its ancestors (a1, a2), and the factor of X in the row (a2, a1). This holds for both orders of X and Y in the trace.
    // Y is given on the first states of each subspace; the other matrix elements are zero.
    [[nodiscard]] SlicedOperator<S> backward(const DiagInfo<S> &diag, const SlicedOperator<S> &Y) const {
      SlicedOperator<S> result{Y.transfer, Y.fermionic, Y.range, {}};
+     const auto transfer_X = algebra->conjugate(Y.transfer);
      std::vector<S> buffer;
-     for (const auto &[ket, y] : Y.blocks) {
+     for (const auto &[sectors, y] : Y.blocks) {
        if (y.empty()) continue;
-       const auto &U_bra = diag.at(Y.transfer.bra(ket)).U, &U_ket = diag.at(ket).U;
-       for (std::size_t i = 0; i < odd_signs.size(); i++) {
-         const auto left = view<S>(U_bra.get(i)), right = view<S>(U_ket.get(i));
-         if (left.columns == 0 || right.columns == 0) continue;
-         auto &target = result.blocks.try_emplace(sym.ancestor(ket, i), left.columns, right.columns, Y.range).first->second;
-         const auto nr = Y.range.size();
-         buffer.assign(nr * y.rows * right.columns, S{});
-         add_product<S>(S(1), {y.data.data(), nr * y.rows, y.columns, y.columns}, T::none, right.part(0, y.columns, 0, right.columns), T::none,
-                        {buffer.data(), nr * y.rows, right.columns, right.columns});
-         for (std::size_t k = 0; k < nr; k++)
-           add_product<S>(sign(i, Y.fermionic), left.part(0, y.rows, 0, left.columns), T::conjugate_transpose,
-                          {buffer.data() + k * y.rows * right.columns, y.rows, right.columns, right.columns}, T::none,
-                          {target.data.data() + k * target.elements(), target.rows, target.columns, target.columns});
-       }
+       const auto &I1 = sectors.first, &I2 = sectors.second;
+       const auto &U1 = diag.at(I1).U, &U2 = diag.at(I2).U;
+       const auto nr = Y.range.size();
+       for_groups(algebra.rows(I2, transfer_X, I1, Y.fermionic), &AddedSites::Row::bra, [&, &block = y, &Ibra = I1, &Iket = I2](const std::size_t j, const auto &group) {
+         const auto right = view<S>(U2.get(j));
+         if (right.columns == 0) return;
+         bool filled = false;
+         for (const auto *row : group) {
+           const auto left = view<S>(U1.get(row->ket));
+           if (left.columns == 0) continue;
+           if (!filled) {
+             buffer.assign(nr * block.rows * right.columns, S{});
+             add_product<S>(S(1), {block.data.data(), nr * block.rows, block.columns, block.columns}, T::none, right.part(0, block.columns, 0, right.columns),
+                            T::none, {buffer.data(), nr * block.rows, right.columns, right.columns});
+             filled = true;
+           }
+           const auto a1 = algebra.ancestor(Ibra, row->ket), a2 = algebra.ancestor(Iket, j);
+           const auto factor = row->factor * algebra->trace(Ibra, Iket, Y.transfer) / algebra->trace(a1, a2, Y.transfer);
+           auto &target = result.blocks.try_emplace(Twoinvar(a1, a2), left.columns, right.columns, Y.range).first->second;
+           for (std::size_t k = 0; k < nr; k++)
+             add_product<S>(S(factor), left.part(0, block.rows, 0, left.columns), T::conjugate_transpose,
+                            {buffer.data() + k * block.rows * right.columns, block.rows, right.columns, right.columns}, T::none,
+                            {target.data.data() + k * target.elements(), target.rows, target.columns, target.columns});
+         }
+       });
      }
      return result;
    }

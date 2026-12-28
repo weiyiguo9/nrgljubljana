@@ -4,7 +4,8 @@
 // S[A,B](eps) = sum_N sum_{XY = DD, DK, KD} sum_{s in X, t in Y} (rho_X A_XY)_st (B_YX)_ts delta(eps - (E_t - E_s))
 //
 // rho A is formed first, and the energy is relative to the row index of rho. This matters in the sector KD, because the
-// reduced density matrix of the kept states is not diagonal. KK is the sum over the later shells.
+// reduced density matrix of the kept states is not diagonal. KK is the sum over the later shells. In QS the function is
+// Tr[rho (A x B)^0], and the terms of each pair of subspaces have the factor Algebra::trace().
 //
 // The functions know nothing about the origin of the operators and about earlier shells. PSFs of three and four operators:
 // multi_point.hpp.
@@ -30,9 +31,10 @@ template<scalar S> [[nodiscard]] S shell_expectation(const ShellData<S> &shell, 
   S sum{};
   if (op.transfer() != Transfer{}) return sum;
   for (const auto &[I, eig] : shell.diag)
-    if (const auto *matrix = op.find(I)) {
+    if (const auto *matrix = op.find(I, I)) {
       const DiscardedWeights<S> weights(shell, I);
-      for (const auto s : eig.Drange()) sum += weights[s] * (*matrix)(s, s);
+      const double multiplicity = op.algebra().multiplicity(I);
+      for (const auto s : eig.Drange()) sum += multiplicity * weights[s] * (*matrix)(s, s);
     }
   return sum;
 }
@@ -46,7 +48,7 @@ void check_all_states(const ShellData<S> &shell, const Invar &bra, const Invar &
 // rho A between all states of the shell, without the sector KK and the rows with negligible weights, which are left zero. A is
 // given between all states.
 template<scalar S> [[nodiscard]] TransferOperator<S> density_times(const ShellData<S> &shell, const TransferOperator<S> &A) {
-  TransferOperator<S> result(A.transfer(), A.parity());
+  TransferOperator<S> result(A.transfer(), A.parity(), A.algebra());
   for (const auto &[sectors, matrix] : A.blocks()) {
     const auto &[bra, ket] = sectors;
     check_all_states(shell, bra, ket, matrix);
@@ -60,12 +62,13 @@ template<scalar S> [[nodiscard]] TransferOperator<S> density_times(const ShellDa
     const DiscardedWeights<S> weights(shell, bra);
     for (const auto s : eig_bra.Drange())
       if (weights[s] > negligible_weight) product.row(s) = weights[s] * matrix.row(s);
-    result.add(ket, std::move(product));
+    result.add(bra, ket, std::move(product));
   }
   return result;
 }
 
-// Factors of a function S[A,B]. The weight of the transition from s to t is (rho A)_st conj((B^dagger)_st), so that all functions with
+// Factors of a function S[A,B]. The weight of the transition from s to t is (rho A)_st conj((B^dagger)_st), in QS with the adjoint tensor
+// and a factor that depends on the subspaces, so that all functions with
 // the same transfer of A have the same transitions, and all matrices are read by rows.
 template<scalar S> struct TwoPointTerm {
   const TransferOperator<S> *rho_A;     // from density_times()
@@ -73,7 +76,7 @@ template<scalar S> struct TwoPointTerm {
 };
 
 // Contributions of one shell to several functions with the same transfer of A. For each state s, sink.energies(eps) is called with the
-// energies E_t - E_s of the transitions to the states t of one subspace, without KK, then sink.weights(k, rho_A, B_adjoint) for each
+// energies E_t - E_s of the transitions to the states t of one subspace, without KK, then sink.weights(k, rho_A, B_adjoint, factor) for each
 // function k, with pointers to the matrix elements in the order of these energies.
 template<scalar S, typename Sink>
 void shell_two_point(const ShellData<S> &shell, const Transfer transfer, const std::vector<TwoPointTerm<S>> &terms, Sink &&sink) {
@@ -83,18 +86,21 @@ void shell_two_point(const ShellData<S> &shell, const Transfer transfer, const s
   };
   std::vector<Factors> factors;
   std::vector<double> E, eps;
-  for (const auto &[ket, eig_ket] : shell.diag) {
-    const auto bra = transfer.bra(ket);
+  if (terms.empty()) return;
+  const auto &algebra = terms.front().rho_A->algebra();
+  const auto add_block = [&](const Invar &bra, const Invar &ket, const NRG::Eigen<S> &eig_ket) {
     factors.clear();
     for (const auto k : range0(terms.size())) {
       if (terms[k].rho_A->transfer() != transfer || terms[k].B_adjoint->transfer() != transfer)
         throw std::invalid_argument("mpnrg: the operators have different transfers.");
-      const auto *left = terms[k].rho_A->find(ket), *right = terms[k].B_adjoint->find(ket);
+      const auto *left = terms[k].rho_A->find(bra, ket), *right = terms[k].B_adjoint->find(bra, ket);
       if (!left || !right) continue;
       for (const auto *m : {left, right}) check_all_states(shell, bra, ket, *m);
       factors.push_back({k, left, right});
     }
-    if (factors.empty()) continue;
+    if (factors.empty()) return;
+    // <ket||B||bra> = adjoint(ket, bra) <bra||adj B||ket>^dagger
+    const double factor = algebra.trace(bra, ket, transfer) * algebra.adjoint(ket, bra, transfer);
     const auto &eig_bra = shell.diag.at(bra);
     const DiscardedWeights<S> weights(shell, bra);
     const std::size_t all = eig_ket.getnrall(), kept_bra = eig_bra.Krange().size(), kept_ket = eig_ket.Krange().size();
@@ -107,21 +113,23 @@ void shell_two_point(const ShellData<S> &shell, const Transfer transfer, const s
       eps.resize(all - first);
       for (const auto t : range0(eps.size())) eps[t] = E[first + t] - E_s;
       sink.energies(eps);
-      for (const auto &f : factors) sink.weights(f.k, &(*f.left)(s, first), &(*f.right)(s, first));
+      for (const auto &f : factors) sink.weights(f.k, &(*f.left)(s, first), &(*f.right)(s, first), factor);
     }
-  }
+  };
+  for (const auto &[ket, eig_ket] : shell.diag)
+    for (const auto &bra : algebra.bras(transfer, ket)) add_block(bra, ket, eig_ket);
 }
 
 // The same for a single function: calls add(eps, weight) for all peaks with a nonzero weight.
 template<scalar S, typename Add> void shell_two_point(const ShellData<S> &shell, const TransferOperator<S> &rho_A, const TransferOperator<S> &B, Add &&add) {
-  if (rho_A.transfer() + B.transfer() != Transfer{}) return; // vanishes by symmetry
+  if (rho_A.algebra().conjugate(rho_A.transfer()) != B.transfer()) return; // vanishes by symmetry
   struct Sink {
     Add &add;
     std::vector<double> eps;
     void energies(const std::vector<double> &e) { eps = e; }
-    void weights(std::size_t, const S *a, const S *b) {
+    void weights(std::size_t, const S *a, const S *b, const double factor) {
       for (const auto t : range0(eps.size()))
-        if (const S weight = a[t] * conj_me(b[t]); weight != S{}) add(eps[t], weight);
+        if (const S weight = factor * a[t] * conj_me(b[t]); weight != S{}) add(eps[t], weight);
     }
   };
   const auto B_adjoint = adjoint(B);

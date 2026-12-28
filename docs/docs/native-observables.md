@@ -134,7 +134,7 @@ default term $\delta n_d+U(n_d-1)^2/2$, which the Hamiltonian need not contain. 
 | `A_even`, `A_odd` | $(d^\dagger\pm a^\dagger)/\sqrt2$ | SPU1 |
 | `self_d_u`, `self_d_d`, `selfc_d`, `self_a`, `self_a_u`, `self_a_d`, `selfc_a` | composite operators for the normal (`selfopd`, `selfopa`) and anomalous (`selfopcd`, `selfopca`) self-energy, defined by the model | SPU1 |
 
-- [Multipoint NRG](mpnrg.md) in `QSZ` needs `A_d`. It derives $[d_\sigma,H_{\rm int}]$ and the other
+- [Multipoint NRG](mpnrg.md) in `QSZ` and `QS` needs `A_d`. It derives $[d_\sigma,H_{\rm int}]$ and the other
   [composite operators](operator-conventions.md#operators-of-multipoint-nrg) from it; they are not names for `ops`.
 - In the isospin types these doublets also have the annihilation components, with the sign $(-1)^n$, where $n$ is the
   value of `nnop` for the orbital.

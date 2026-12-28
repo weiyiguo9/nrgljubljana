@@ -226,20 +226,24 @@ TEST(MpnrgPsf, CanonicalRequests) { // NOLINT
                              {"contact:q_up,d_down", "ddag_down", "ddag_up"},        // U S[pair, d^dag_down, d^dag_up]
                              {"contact:q_down,d_up", "ddag_down", "ddag_up"},        // the same with the opposite sign
                              {"d_up", "contact:q_up,ddag_up", "contact:q_down,ddag_down", "ddag_up"}},
-                            canonical_forms(U), transfers);
-  EXPECT_EQ(c.functions, (std::vector<CanonicalRequests::Tuple>{{Factor("pair", false), Factor("pair", true)},
-                                                                {Factor("pair", true), Factor("pair", false)},
-                                                                {Factor("d_up", false), Factor("d_up", true)},
-                                                                {Factor("flip", false), Factor("flip", true)},
-                                                                {Factor("n_down", false)},
-                                                                {Factor("pair", false), Factor("d_down", true), Factor("d_up", true)},
-                                                                {Factor("d_up", false), Factor("n_down", false), Factor("n_up", false), Factor("d_up", true)}}));
+                            ops.forms, transfers, algebra_qsz());
+  const std::vector<CanonicalRequests::Tuple> expected{{Factor("pair", false), Factor("pair", true)},
+                                                       {Factor("pair", true), Factor("pair", false)},
+                                                       {Factor("d_up", false), Factor("d_up", true)},
+                                                       {Factor("flip", false), Factor("flip", true)},
+                                                       {Factor("n_down", false)},
+                                                       {Factor("pair", false), Factor("d_down", true), Factor("d_up", true)},
+                                                       {Factor("d_up", false), Factor("n_down", false), Factor("n_up", false), Factor("d_up", true)}};
+  ASSERT_EQ(c.functions.size(), expected.size());
+  for (const auto k : range0(expected.size())) EXPECT_EQ(c.functions[k].factors, expected[k]) << k;
   const std::vector<std::optional<std::size_t>> functions{0, 0, 1, 2, 3, std::nullopt, std::nullopt, 4, 4, 5, 5, 6};
   const std::vector<double> coefficients{U * U, -U * U, U * U, 1, U * U, 0, 0, U, 1, U, -U, U * U};
-  ASSERT_EQ(c.multiples.size(), functions.size());
+  ASSERT_EQ(c.terms.size(), functions.size());
   for (const auto r : range0(functions.size())) {
-    EXPECT_EQ(c.multiples[r].function, functions[r]) << r;
-    EXPECT_DOUBLE_EQ(c.multiples[r].coefficient, coefficients[r]) << r;
+    ASSERT_EQ(c.terms[r].size(), functions[r] ? 1u : 0u) << r;
+    if (!functions[r]) continue;
+    EXPECT_EQ(c.terms[r][0].function, *functions[r]) << r;
+    EXPECT_DOUBLE_EQ(c.terms[r][0].coefficient, coefficients[r]) << r;
   }
 }
 

@@ -91,8 +91,8 @@ TYPED_TEST(MpnrgTransfer, rejects_inconsistent_input) {
 
 TYPED_TEST(MpnrgTransfer, rejects_other_symmetries) {
   Params P;
-  const auto qs = set_symmetry<TypeParam>(P, "QS", 1);
-  EXPECT_THROW(Propagator<TypeParam>{*qs}, std::invalid_argument);
+  const auto spsu2 = set_symmetry<TypeParam>(P, "SPSU2", 1);
+  EXPECT_THROW(Propagator<TypeParam>{*spsu2}, std::invalid_argument);
 #ifdef NRG_SYM_MORE
   Params P4;
   const auto qsz4 = set_symmetry<TypeParam>(P4, "QSZ4", 1);

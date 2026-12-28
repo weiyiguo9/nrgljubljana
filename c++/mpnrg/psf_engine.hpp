@@ -29,6 +29,7 @@
 #include "../operators.hpp"
 #include "../params.hpp"
 #include "../tasks.hpp"
+#include "functions.hpp"
 #include "grid.hpp"
 #include "multi_point.hpp"
 #include "psf_file.hpp"
@@ -109,67 +110,10 @@ template<scalar S> struct PeakSink {
     else
       eps = e;
   }
-  void weights(const std::size_t k, const S *rho_A, const S *B_adjoint) {
-    peaks[k]->add(eps, located, [=](const std::size_t i) -> S { return rho_A[i] * conj_me(B_adjoint[i]); });
+  void weights(const std::size_t k, const S *rho_A, const S *B_adjoint, const double factor) {
+    peaks[k]->add(eps, located, [=](const std::size_t i) -> S { return factor * rho_A[i] * conj_me(B_adjoint[i]); });
   }
 };
-
-// Tr[rho O_1 ... O_l] from the density matrix and the operators in the complete basis of the seed, without any reference to
-// the shells: the sum of all weights of the PSF must agree with it up to rounding.
-template<scalar S>
-[[nodiscard]] S seed_average(const DensMatElements<S> &rho, const OperatorSet<S> &operators, const OperatorTuple &names) {
-  auto op = operators.at(names.front());
-  for (const auto &name : names | ranges::views::drop(1)) op = product(op, operators.at(name));
-  S sum{};
-  if (op.transfer() != Transfer{}) return sum;
-  for (const auto &[I, m] : rho)
-    if (const auto *matrix = op.find(I)) sum += m.cwiseProduct(matrix->transpose()).sum();
-  return sum;
-}
-
-// Requested functions in terms of the canonical operators. Requests with the same canonical tuple are multiples of one function.
-// Only identities between operators are used, not relations between different functions: S[A,B] = S[B^dag,A^dag]^* is not exact in
-// the sector KD.
-struct CanonicalRequests {
-  using Factor = std::pair<OperatorId, bool>; // canonical operator, adjoint
-  using Tuple = std::vector<Factor>;
-  struct Multiple {
-    std::optional<std::size_t> function; // index in 'functions'; none if the function vanishes
-    double coefficient = 0;
-  };
-  std::vector<Tuple> functions;    // the different ones
-  std::vector<Multiple> multiples; // [request]
-
-  // 'transfers' contains the transfers of the canonical operators.
-  CanonicalRequests(const std::vector<OperatorTuple> &requests, const std::map<OperatorId, CanonicalForm> &forms, const std::map<OperatorId, Transfer> &transfers) {
-    std::map<Tuple, std::size_t> index;
-    for (const auto &names : requests) {
-      Tuple tuple;
-      double coefficient = 1;
-      Transfer sum;
-      for (const auto &name : names) {
-        const auto &form = forms.at(name);
-        const auto transfer = transfers.at(form.id);
-        tuple.emplace_back(form.id, form.adjoint);
-        coefficient *= form.coefficient;
-        sum = sum + (form.adjoint ? -transfer : transfer);
-      }
-      if (coefficient == 0 || sum != Transfer{}) {
-        multiples.emplace_back();
-        continue;
-      }
-      const auto [it, inserted] = index.try_emplace(tuple, functions.size());
-      if (inserted) functions.push_back(tuple);
-      multiples.push_back({it->second, coefficient});
-    }
-  }
-};
-
-inline void scale(PsfEntry &entry, const double factor) {
-  entry.total_weight *= factor;
-  for (auto *weights : {&entry.weights, &entry.clamped_weight})
-    for (auto &w : *weights) w *= factor;
-}
 
 // Different functions of two operators with the same transfer of the first one, which have the same transitions
 struct TwoPointGroup {
@@ -202,16 +146,17 @@ void add_shell(const ShellData<S> &shell, const OperatorSet<S> &operators, const
 
 using EntrySink = std::function<void(std::size_t, PsfEntry)>;
 
+// 'Shells' provides first(), last() and shell(N), like Snapshot.
 // PSFs of one and two operators. Calls sink(k, entry) for each of the selected functions, after the last shell.
-template<scalar S>
-void calculate_two_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
-                         const std::vector<CanonicalRequests::Tuple> &functions, const std::vector<std::size_t> &selected, const Symmetry<S> &Sym,
+template<scalar S, typename Shells>
+void calculate_two_point(const Shells &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
+                         const std::vector<CanonicalRequests::Function> &functions, const std::vector<std::size_t> &selected, const Symmetry<S> &Sym,
                          const std::optional<LogGrid> &grid, const double zero_tol, const std::size_t threads, const EntrySink &sink) {
   std::vector<std::size_t> averages; // functions of one operator
   std::map<Transfer, TwoPointGroup> groups;
   OperatorSet<S> needed;
   for (const auto k : selected) {
-    const auto &factors = functions[k];
+    const auto &factors = functions[k].factors;
     for (const auto &id : factors | ranges::views::keys) needed.try_emplace(id, operators.at(id));
     const auto &A = factors.front();
     if (factors.size() == 1) {
@@ -219,8 +164,8 @@ void calculate_two_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_se
       continue;
     }
     const auto &B = factors.back();
-    const auto transfer = operators.at(A.first).transfer();
-    auto &group = groups[A.second ? -transfer : transfer];
+    const auto &op = operators.at(A.first);
+    auto &group = groups[A.second ? op.algebra().conjugate(op.transfer()) : op.transfer()];
     group.functions.push_back(k);
     group.left.push_back(A);
     group.right.emplace_back(B.first, !B.second && !is_hermitian(B.first));
@@ -236,7 +181,7 @@ void calculate_two_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_se
     replay.advance(shell.diag, shell.substruct);
     if (ranges::all_of(shell.diag.eigs(), [](const auto &eig) { return eig.Drange().empty(); })) continue;
     for (const auto k : averages) {
-      const auto &[id, is_adjoint] = functions[k].front();
+      const auto &[id, is_adjoint] = functions[k].factors.front();
       const S sum = shell_expectation(shell, replay.at(id));
       sums[k] += is_adjoint ? conj_me(sum) : sum;
     }
@@ -247,7 +192,7 @@ void calculate_two_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_se
     });
   }
   for (const auto k : selected) {
-    if (functions[k].size() == 1) {
+    if (functions[k].factors.size() == 1) {
       PsfEntry e;
       e.weights = {sums[k]};
       e.total_weight = sums[k];
@@ -258,60 +203,76 @@ void calculate_two_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_se
 }
 
 // PSFs of three and four operators. Calls sink(k, entry) for each of the selected functions, in an arbitrary order.
-template<scalar S>
-void calculate_multi_point(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
-                           const std::vector<CanonicalRequests::Tuple> &functions, const std::vector<std::size_t> &selected, const Symmetry<S> &Sym,
+template<scalar S, typename Shells>
+void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
+                           const std::vector<CanonicalRequests::Function> &functions, const std::vector<std::size_t> &selected, const Symmetry<S> &Sym,
                            const std::optional<LogGrid> &grid, const double zero_tol, const std::size_t threads, const double memory, const EntrySink &sink) {
   OperatorSet<S> factors;
-  std::vector<OperatorTuple> tuples;
+  std::vector<CoupledTuple> tuples;
   for (const auto k : selected) {
-    auto &names = tuples.emplace_back();
-    for (const auto &[id, is_adjoint] : functions[k]) {
+    auto &names = tuples.emplace_back(CoupledTuple{{}, functions[k].channel}).names;
+    for (const auto &[id, is_adjoint] : functions[k].factors) {
       names.push_back(is_adjoint ? id + "^dag" : id);
       if (!factors.contains(names.back())) factors.emplace(names.back(), is_adjoint ? adjoint(operators.at(id)) : operators.at(id));
     }
   }
   const EntrySink selected_sink = [&](const std::size_t i, PsfEntry e) { sink(selected[i], std::move(e)); };
   if (grid)
-    MultiPoint<S, Snapshot<S>>(snapshot, diag_seed, factors, tuples, Sym, SliceGrid(*grid, zero_tol), {.threads = threads, .memory = memory}).run(selected_sink);
+    MultiPoint<S, Shells>(snapshot, diag_seed, factors, tuples, Sym, SliceGrid(*grid, zero_tol), {.threads = threads, .memory = memory}).run(selected_sink);
   else
     exact_multi_point<S>(snapshot, diag_seed, factors, tuples, Sym, memory, selected_sink);
 }
 
 // Calls sink(r, entry) for each request r, first for those of one and two operators.
-template<scalar S>
-void calculate_psfs(const Snapshot<S> &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
+template<scalar S, typename Shells>
+void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
                     const std::vector<OperatorTuple> &requests, const Symmetry<S> &Sym, const std::optional<LogGrid> &grid, const double zero_tol,
                     const std::size_t threads, const double memory, const EntrySink &sink) {
   std::map<OperatorId, Transfer> transfers;
   for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
-  const CanonicalRequests canonical(requests, canonical_forms(anderson.U), transfers);
+  const CanonicalRequests canonical(requests, anderson.forms, transfers, anderson.canonical.begin()->second.algebra());
   const auto &functions = canonical.functions;
   std::vector<std::size_t> small, large;
   std::set<OperatorId> ids;
   for (const auto k : range0(functions.size())) {
-    (functions[k].size() <= 2 ? small : large).push_back(k);
-    for (const auto &id : functions[k] | ranges::views::keys) ids.insert(id);
+    (functions[k].factors.size() <= 2 ? small : large).push_back(k);
+    for (const auto &id : functions[k].factors | ranges::views::keys) ids.insert(id);
   }
   fmt::print("mpnrg: {} functions, {} different ones of {} operators\n", requests.size(), functions.size(), ids.size());
 
-  std::vector<std::vector<std::size_t>> multiples(functions.size()); // requests for each function
-  for (const auto r : range0(requests.size()))
-    if (const auto &k = canonical.multiples[r].function) multiples[*k].push_back(r);
-  const EntrySink all_multiples = [&](const std::size_t k, PsfEntry e) {
-    for (const auto r : multiples[k]) {
-      auto multiple = r == multiples[k].back() ? std::move(e) : e;
-      multiple.operators = requests[r];
-      scale(multiple, canonical.multiples[r].coefficient);
-      sink(r, std::move(multiple));
+  // Requests that contain each function. A request is passed on when all of its functions are known. The functions that differ only in the
+  // channel follow one another, so that few requests wait.
+  std::vector<std::vector<std::pair<std::size_t, double>>> users(functions.size());
+  std::vector<std::size_t> missing(requests.size());
+  for (const auto r : range0(requests.size())) {
+    missing[r] = canonical.terms[r].size();
+    for (const auto &[k, coefficient] : canonical.terms[r]) users[k].emplace_back(r, coefficient);
+  }
+  std::map<std::size_t, PsfEntry> sums; // incomplete ones
+  const EntrySink all_requests = [&](const std::size_t k, PsfEntry e) {
+    for (const auto i : range0(users[k].size())) {
+      const auto &[r, coefficient] = users[k][i];
+      auto term = i + 1 == users[k].size() ? std::move(e) : e;
+      const auto axes = requests[r].size() - 1;
+      scale(term, coefficient);
+      if (const auto it = sums.find(r); it != sums.end()) {
+        add_entry(it->second, term, axes, axes > 1 ? smallest_stored_weight : 0.0);
+        term = std::move(it->second);
+        sums.erase(it);
+      }
+      term.operators = requests[r];
+      if (--missing[r] > 0)
+        sums.emplace(r, std::move(term));
+      else
+        sink(r, std::move(term));
     }
   };
   if (!small.empty() || large.empty())
-    calculate_two_point(snapshot, diag_seed, anderson.canonical, functions, small, Sym, grid, zero_tol, threads, all_multiples);
+    calculate_two_point(snapshot, diag_seed, anderson.canonical, functions, small, Sym, grid, zero_tol, threads, all_requests);
   if (!large.empty())
-    calculate_multi_point(snapshot, diag_seed, anderson.canonical, functions, large, Sym, grid, zero_tol, threads, memory, all_multiples);
+    calculate_multi_point(snapshot, diag_seed, anderson.canonical, functions, large, Sym, grid, zero_tol, threads, memory, all_requests);
   for (const auto r : range0(requests.size())) {
-    if (canonical.multiples[r].function) continue;
+    if (!canonical.terms[r].empty()) continue;
     PsfEntry zero;
     zero.operators = requests[r];
     zero.clamped_weight.assign(requests[r].size() - 1, 0.0);
@@ -369,6 +330,23 @@ template<scalar S> class PsfOutput {
    std::vector<PsfEntry> summary; // the peaks only for functions of one and two operators
    double sum_rule = 0;
 
+   // Average of a product of requested operators with the density matrix of the seed
+   [[nodiscard]] std::complex<double> average(const OperatorTuple &names) const {
+     std::map<OperatorId, Transfer> transfers;
+     for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
+     const CanonicalRequests canonical({names}, anderson.forms, transfers, anderson.canonical.begin()->second.algebra());
+     std::complex<double> sum = 0;
+     for (const auto &[k, coefficient] : canonical.terms.front()) {
+       const auto &f = canonical.functions[k];
+       std::vector<TransferOperator<S>> ops;
+       for (const auto &[id, is_adjoint] : f.factors) ops.push_back(is_adjoint ? adjoint(anderson.canonical.at(id)) : anderson.canonical.at(id));
+       std::vector<const TransferOperator<S> *> pointers;
+       for (const auto &op : ops) pointers.push_back(&op);
+       sum += coefficient * std::complex<double>(seed_average(snapshot.seed_density(), pointers, f.channel));
+     }
+     return sum;
+   }
+
    [[nodiscard]] static PsfFile header(const Snapshot<S> &snapshot, const AndersonOperators<S> &anderson, const std::vector<OperatorTuple> &requests,
                                        const Params &P, const std::optional<LogGrid> &grid, const double eps_max, const double zero_tol) {
      PsfFile psf;
@@ -388,11 +366,14 @@ template<scalar S> class PsfOutput {
        psf.eps_max = eps_max;
        for (int b = -grid->M(); b <= grid->M(); b++) psf.grid_points.push_back(grid->energy(b));
      }
+     // The functions in the file are those of the components of the operators for all symmetry types. They have the quantum numbers of
+     // QSZ, and nrg-mpvertex reads nothing else. symtype in the file therefore remains QSZ.
+     const auto transfers = name_transfers();
      for (const auto &tuple : requests)
        for (const auto &name : tuple)
          if (ranges::none_of(psf.operators, [&n = name](const auto &op) { return op.name == n; })) {
-           const auto &op = anderson.operators.at(name);
-           psf.operators.push_back({name, op.transfer().charge, op.transfer().spin, op.fermionic()});
+           const auto &t = transfers.at(name);
+           psf.operators.push_back({name, t.charge, t.spin, t.charge % 2 != 0});
          }
      psf.numbers = {{"car_residual", anderson.car_residual},
                     {"interaction_residual", anderson.interaction_residual},
@@ -400,7 +381,8 @@ template<scalar S> class PsfOutput {
                     {"max_transition", snapshot.max_transition()},
                     {"GS_energy", snapshot.manifest().GS_energy}};
      // Files that contain parts of one calculation must agree in the label of the snapshot, made from the hashes of param and data.
-     psf.strings = {{"data_fingerprint", fmt::format("{:016x}", snapshot.manifest().data_fingerprint)},
+     psf.strings = {{"solver_symtype", P.symtype.value()},
+                    {"data_fingerprint", fmt::format("{:016x}", snapshot.manifest().data_fingerprint)},
                     {"snapshot", fmt::format("{:016x}{:016x}", snapshot.manifest().param_fingerprint, snapshot.manifest().checkpoint_data_fingerprint)}};
      return psf;
    }
@@ -415,9 +397,13 @@ template<scalar S> class PsfOutput {
 
    // Entry of request number r. The snapshot has been read.
    void add(const std::size_t r, PsfEntry e) {
-     const auto exact = std::complex<double>(seed_average(snapshot.seed_density(), anderson.operators, e.operators));
+     const auto exact = average(e.operators);
      double unit = 1.0;
-     for (const auto &name : e.operators) unit *= std::max(1.0, max_abs(anderson.operators.at(name)));
+     for (const auto &name : e.operators) {
+       double largest = 0;
+       for (const auto &form : anderson.forms.at(name)) largest += std::abs(form.coefficient) * max_abs(anderson.canonical.at(form.id));
+       unit *= std::max(1.0, largest);
+     }
      const auto residual = std::abs(e.total_weight - exact);
      if (!(residual <= sum_rule_tolerance * unit))
        throw std::runtime_error(fmt::format("mpnrg: the weights of the partial spectral function of {} add up to ({}, {}) instead of ({}, {}).",
@@ -473,7 +459,7 @@ void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_se
   const std::filesystem::path output(P.mpnrg_output.value());
   if (output.has_parent_path() && !std::filesystem::is_directory(output.parent_path()))
     throw std::invalid_argument(fmt::format("The directory of mpnrg_output={} does not exist.", output.string()));
-  const auto anderson = make_anderson_operators(operators_seed, diag_seed);
+  const auto anderson = make_anderson_operators(operators_seed, diag_seed, std::nullopt, seed_tolerance, algebra_of(P.symtype.value()));
   fmt::print("mpnrg: {} with U={:.15g} (determined from data), residuals {:.1e}, anticommutators {:.1e}\n", AndersonOperators<S>::interaction,
              anderson.U, anderson.interaction_residual, anderson.car_residual);
 

@@ -90,7 +90,7 @@ unit of energy of the model. Single values are arrays with one element.
 | Dataset | Content |
 | --- | --- |
 | `meta/schema_version` | 1 |
-| `meta/generator`, `meta/symtype`, `meta/interaction` | Program and version, `QSZ`, and the interaction that defines the operators `q`, `H_int = U n_up n_down` |
+| `meta/generator`, `meta/symtype`, `meta/interaction` | Program and version, `QSZ` (the quantum numbers of the operators in this file, also after a run with `symtype=QS`), and the interaction that defines the operators `q`, `H_int = U n_up n_down` |
 | `meta/scalar` | `real` or `complex` |
 | `meta/representation` | `binned` or `poles` |
 | `meta/T`, `meta/U`, `meta/Lambda`, `meta/z` | Parameters. `U` is determined from `data`. |
@@ -99,6 +99,7 @@ unit of energy of the model. Single values are arrays with one element.
 | `meta/numbers/car_residual`, `interaction_residual` | Deviations of the operators in `data` from the anticommutation relations, and of the eigenvalues from the interaction |
 | `meta/numbers/zero_tol` | Energies up to this value are those of degenerate states. For poles it is not applied to the energies in the file. |
 | `meta/numbers/max_transition`, `GS_energy` | Bound for the energies of all peaks; ground-state energy of the chain |
+| `meta/strings/solver_symtype` | `symtype` of the run, `QSZ` or `QS` |
 | `meta/strings/snapshot`, `data_fingerprint` | Labels that are equal for files from the same snapshot, and for files with the same `data` |
 | `grid/n_dec`, `grid/M`, `grid/eps_min`, `grid/eps_max`, `grid/zero_tol` | [Grid](mpnrg.md#frequency-grid); only for `binned` |
 | `grid/points` | The $2M+1$ points in increasing order. Bin $b=-M,\ldots,M$ is at position $b+M$. |

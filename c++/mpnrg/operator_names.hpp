@@ -11,6 +11,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "../abelian_shell.hpp"
 
@@ -56,14 +57,22 @@ inline constexpr std::array<Leg, 4> all_legs{Leg{Spin::up, false}, Leg{Spin::dow
 inline const OperatorId pair_id = "pair"; // d_down d_up
 inline const OperatorId flip_id = "flip"; // d^dag_down d_up
 // These two names are internal; they are not accepted in a request.
-[[nodiscard]] inline bool is_hermitian(const OperatorId &canonical) { return canonical == n_id(Spin::up) || canonical == n_id(Spin::down); }
+// In QS the canonical operators are tensors: d and q with the rank 1/2, the spin with the rank 1, see make_anderson_tensors(), and the
+// scalars n = n_up + n_down and pair.
+inline const OperatorId d_tensor_id = "d", q_tensor_id = "q", n_tensor_id = "n", spin_tensor_id = "spin";
+[[nodiscard]] inline bool is_hermitian(const OperatorId &canonical) {
+  return canonical == n_id(Spin::up) || canonical == n_id(Spin::down) || canonical == n_tensor_id;
+}
 
-// O = coefficient C or O = coefficient C^dag, where C is the canonical operator 'id'. The coefficients are real.
+// O = coefficient C or O = coefficient C^dag, where C is the canonical operator 'id'. The coefficients are real. In QS, C and C^dag are
+// tensors, and O is this multiple of their component m (twice the value).
 struct CanonicalForm {
   OperatorId id;
   bool adjoint = false;
   double coefficient = 1;
+  int component = 0;
 };
+using CanonicalForms = std::map<OperatorId, std::vector<CanonicalForm>>; // each operator is a sum of canonical forms
 
 // The canonical forms of all names of adjoint_names(). From q_s = U n_s' d_s, with s' opposite to s, follows
 //   {q_s, d^dag_s} = U n_s',  {q_s, d_s'} = +-U d_down d_up and {q_s, d^dag_s'} = -U d^dag_s' d_s,  {q_s, d_s} = 0,

@@ -195,7 +195,7 @@ TEST(MpnrgParams, OtherModes) { // NOLINT
 
 TEST(MpnrgParams, UnsupportedSettings) { // NOLINT
   const std::vector<std::pair<std::string, std::function<void(Params &)>>> cases = {
-    {"QSZ", [](Params &P) { P.symtype = "QS"; }},
+    {"QSZ or QS", [](Params &P) { P.symtype = "SPSU2"; }},
     {"temperature", [](Params &P) { P.T = 0.0; }},
     {"tdnrg", [](Params &P) { P.tdnrg = "initial"; }},
     {"tdnrg", [](Params &P) { P.tdnrg = "local"; }},

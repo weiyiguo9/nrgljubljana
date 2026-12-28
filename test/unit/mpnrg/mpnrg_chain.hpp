@@ -18,7 +18,7 @@
 
 #include <core.hpp>
 #include <mk_sym.hpp>
-#include <abelian_shell.hpp>
+#include <symmetry/abelian-common.hpp>
 #include <mpnrg/types.hpp>
 #include <mpnrg/abelian_transfer.hpp>
 #include <mpnrg/registry.hpp>

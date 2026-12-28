@@ -29,6 +29,7 @@ mpnrg=snapshot
 resume=true
 ```
 
+Without magnetic field, `symtype=QS` gives the same functions from multiplets, see [SU(2) spin symmetry](#su2-spin-symmetry).
 The operator `A_d` is required, others can be added. Generate `data` as usual and start `nrg --checkpoint-dir ckpt`. FDM is turned on automatically. Spectra can be requested
 in the same run; without them, the second (`[DM]`) sweep is skipped, because it only calculates observables.
 
@@ -115,6 +116,26 @@ is discussed in the [guide of `nrg-mpvertex`](https://github.com/rokzitko/nrglju
 
 For three and four operators the adjoint relation holds only for the total weight.
 
+### SU(2) Spin Symmetry
+
+With `symtype=QS` in both runs, the operators are tensors and the states are multiplets. The request and `psf.h5` do not change: they contain the
+functions of the spin components listed below, and `nrg-mpvertex` reads the files like those of a `QSZ` run. `keep` counts multiplets
+in `QS` and states in `QSZ`. To compare the two, select the states by their energy with `keepenergy`, and choose a `keep` that is large enough not to
+limit their number.
+
+`nrg` calculates functions without spin components, and each requested function is a linear combination of them. A product of two operators of
+spin 1/2 has a singlet and a triplet part, so that four operators $d$ or $q$ have two functions, with the first two operators coupled to $K=0$ or 1:
+
+$$
+S_K[A,B,C,D]=\mathrm{Tr}\thinspace\rho\left[(A\times B)^K\times(C\times D)^K\right]^0 .
+$$
+
+All six spin components of the vertex follow from the same functions. Request them together: this needs hardly more time than one of them.
+
+The conventions are described in `c++/mpnrg/algebra.hpp`, which contains everything that depends on the symmetry type: the possible subspaces, and the
+factors of products, traces, adjoint operators and of the propagation to the next shell. The other parts of the code combine blocks of matrices with these
+factors. An additional symmetry type needs an implementation of this interface, and the canonical operators in `registry.hpp`.
+
 ### Request
 
 `mpnrg_request` is the name of a text file with one PSF per line: the names of the operators in the order of the trace,
@@ -137,7 +158,8 @@ eigenvalues are not consistent with this form of the interaction, e.g. with furt
 `d_up d_up`, have no peaks.
 
 All these operators are real multiples of $d_\sigma$, $q_\sigma$, $n_\sigma$, $d_\downarrow d_\uparrow$ and $d^\dagger_\downarrow d_\uparrow$, or of
-their adjoints. `nrg` propagates only these eight, and calculates PSFs that differ by a factor once. The log contains the number of
+their adjoints. `nrg` propagates only these eight, and calculates PSFs that differ by a factor once. In `QS` the operators are five tensors:
+$d$, $q$, $n_\uparrow+n_\downarrow$, the spin and $d_\downarrow d_\uparrow$. The log contains the number of
 different functions.
 
 The PSFs are evaluated by [`nrg-mpvertex`](tools.md#nrg-mpvertex). `nrg-mpvertex --request FILE` writes the list of PSFs that its
@@ -192,7 +214,7 @@ For one and two operators the run keeps one shell of the snapshot in memory, and
 The log contains the estimated memory and number of floating-point operations before the calculation begins, and then the time for each shell. Start a run
 to see the estimate, and stop it if it is too large. The following measurements are for the 384 functions of four operators of one spin component
 (`nrg-mpvertex --request FILE --operators 4 --spins uudd`), for one $z$ and 42 shells with $\Lambda=2$, $T=10^{-5}$ and real matrices, on an Apple M4 with 10 cores and 24 GB,
-application OpenMP and `taskth=10`:
+application OpenMP and `taskth=10`, with `QSZ`. The cost with `QS` has not been measured:
 
 | `keep` | `mpnrg_bins` | Operations | Time | Memory | `psf.h5` |
 | --- | --- | --- | --- | --- | --- |
@@ -359,6 +381,6 @@ A failure ends the run with the message `Inconsistent snapshot`, and no `psf.h5`
 
 ## Limits
 
-Only `symtype=QSZ` is supported, with real or complex matrix elements. Not supported are `tdnrg`, `floquet=true`, `substeps=true`, `project`,
+`symtype=QSZ` and, for one channel, `symtype=QS` are supported, with real or complex matrix elements. Not supported are `tdnrg`, `floquet=true`, `substeps=true`, `project`,
 `lastalloverride=true` and partial diagonalization (`diagratio` below 1). `mpnrg=psf` cannot be used with a hook. It needs a model with a single impurity orbital
 $d$ whose only interaction is $Un_\uparrow n_\downarrow$, and the operator `A_d` in `data`.

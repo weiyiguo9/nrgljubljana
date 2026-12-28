@@ -223,6 +223,12 @@ const std::vector<OperatorTuple> requests{{"d_up", "ddag_up", "n_down"},
                                           {"q_up", "n_up", "n_down", "ddag_up"},
                                           {"n_up", "n_down", "n_down", "n_up"}};
 
+template<scalar S> std::vector<CoupledTuple> coupled(const OperatorSet<S> &operators, const std::vector<OperatorTuple> &names) {
+  std::vector<CoupledTuple> result;
+  for (const auto &tuple : names) result.push_back({tuple, operators.at(tuple[0]).transfer() + operators.at(tuple[1]).transfer()});
+  return result;
+}
+
 template<scalar S>
 std::vector<PsfEntry> calculate(const Shells<S> &data, const OperatorSet<S> &operators, const SliceGrid &grid, const std::vector<OperatorTuple> &names,
                                 MultiPointOptions options) {
@@ -230,7 +236,7 @@ std::vector<PsfEntry> calculate(const Shells<S> &data, const OperatorSet<S> &ope
   std::vector<PsfEntry> entries(names.size());
   std::vector<int> calls(names.size());
   const ShellSource<S> source{data.shells};
-  MultiPoint<S, ShellSource<S>>(source, data.chain.seed, operators, names, *data.chain.sym, grid, options).run([&](const std::size_t k, PsfEntry e) {
+  MultiPoint<S, ShellSource<S>>(source, data.chain.seed, operators, coupled(operators, names), *data.chain.sym, grid, options).run([&](const std::size_t k, PsfEntry e) {
     calls[k]++;
     entries[k] = std::move(e);
   });
@@ -354,7 +360,7 @@ TYPED_TEST(MpnrgMultiPoint, dual_propagation) {
       for (const int k : {2, 3}) {
         const auto op = chain.random_operator(diag, t, parity);
         for (const auto &[sectors, m] : op.blocks()) {
-          auto &block = result.blocks.try_emplace(sectors.second, size1(m), size2(m), result.range).first->second;
+          auto &block = result.blocks.try_emplace(sectors, size1(m), size2(m), result.range).first->second;
           std::copy_n(m.data(), m.size(), block.slice(k));
         }
       }
@@ -370,9 +376,9 @@ TYPED_TEST(MpnrgMultiPoint, dual_propagation) {
           for (const auto i : range0(y.rows))
             for (const auto j : range0(y.columns)) sum[static_cast<std::size_t>(2 * (k - 2) + l - 2)] += y.slice(k)[i * y.columns + j] * x.slice(l)[j * x.columns + i];
     };
-    for (const auto &[ket, y] : Y.blocks) add(direct, y, propagate.forward(after, X, ket, (-transfer).bra(ket), y.columns, y.rows));
-    for (const auto &[ket, y] : Y_before.blocks)
-      if (const auto *x = X.find((-transfer).bra(ket))) add(dual, y, *x);
+    for (const auto &[sectors, y] : Y.blocks) add(direct, y, propagate.forward(after, X, sectors.second, sectors.first, y.columns, y.rows));
+    for (const auto &[sectors, y] : Y_before.blocks)
+      if (const auto *x = X.find(sectors.second, sectors.first)) add(dual, y, *x);
     for (const auto i : range0(direct.size())) {
       EXPECT_GT(std::abs(direct[i]), 1e-3);
       check("trace after - before the propagation", std::abs(direct[i] - dual[i]), 1e-11);
@@ -390,7 +396,7 @@ TYPED_TEST(MpnrgMultiPoint, exact_energies) {
   double difference = 0, total = 0;
   std::size_t peaks = 0;
   const ShellSource<S> source{data.shells};
-  exact_multi_point<S>(source, data.chain.seed, operators, names, *data.chain.sym, 1e10, [&](const std::size_t k, const PsfEntry &e) {
+  exact_multi_point<S>(source, data.chain.seed, operators, coupled(operators, names), *data.chain.sym, 1e10, [&](const std::size_t k, const PsfEntry &e) {
     total = std::max(total, std::abs(e.total_weight - cmpl(seed_average(data.seed_density, operators, names[k]))));
     peaks += e.peaks();
     std::map<std::vector<int>, cmpl> bins;
@@ -420,7 +426,7 @@ TYPED_TEST(MpnrgMultiPoint, exact_energies) {
   check("sum of the weights - average with the density matrix of the seed", total, 1e-13);
 
   const auto exact = [&](const Shells<S> &shells, const double memory) {
-    exact_multi_point<S>(ShellSource<S>{shells.shells}, shells.chain.seed, operators, names, *shells.chain.sym, memory, [](std::size_t, const PsfEntry &) {});
+    exact_multi_point<S>(ShellSource<S>{shells.shells}, shells.chain.seed, operators, coupled(operators, names), *shells.chain.sym, memory, [](std::size_t, const PsfEntry &) {});
   };
   EXPECT_THROW(exact(data, 1000), std::runtime_error);
   EXPECT_THROW(exact(Shells<S>({14, 0}), 1e10), std::invalid_argument);

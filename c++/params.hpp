@@ -915,8 +915,8 @@ class Params {
     const auto reject = [this](const bool unsupported, const std::string_view setting) {
       if (unsupported) throw std::invalid_argument(fmt::format("mpnrg={} does not support {}.", mpnrg.value(), setting));
     };
-    if (symtype != "QSZ")
-      throw std::invalid_argument(fmt::format("mpnrg={} requires symtype=QSZ, got symtype={}.", mpnrg.value(), symtype.value()));
+    if (symtype != "QSZ" && symtype != "QS")
+      throw std::invalid_argument(fmt::format("mpnrg={} requires symtype=QSZ or QS, got symtype={}.", mpnrg.value(), symtype.value()));
     reject(!tdnrg.value().empty(), "tdnrg");
     reject(floquet, "floquet=true");
     reject(substeps, "substeps=true");
@@ -1098,6 +1098,8 @@ class Params {
   void validate_after_data_file() {
     if (Nmax == 0) throw std::invalid_argument("Nmax must be greater than 0.");
     if (Nmax <= first_iteration()) throw std::invalid_argument("Nmax must be greater than Ninit.");
+    if (mpnrg_run() && symtype == "QS" && channels > 1)
+      throw std::invalid_argument(fmt::format("mpnrg={} supports symtype=QS only for one channel, not for {}.", mpnrg.value(), channels));
     if (broadened_spectra_requested()) validate_broadening_mesh();
     // The iteration index counts substeps, while the seed contains Ninit sites of every channel. Only the interface of
     // the matrix chains converts between the two.
