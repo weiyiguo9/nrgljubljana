@@ -517,6 +517,8 @@ template<scalar S> class Snapshot {
     }
   }
 
+  // True if the files of all shells have been read, and thus checked against the manifest.
+  [[nodiscard]] bool all_shells_read() const noexcept { return kept_.size() > last() - first() + 1; }
   [[nodiscard]] size_t first() const noexcept { return P.first_iteration(); }
   [[nodiscard]] size_t last() const noexcept { return P.Nmax - 1; }
   [[nodiscard]] const SnapshotManifest &manifest() const noexcept { return manifest_; }

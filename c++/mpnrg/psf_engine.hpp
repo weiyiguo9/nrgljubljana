@@ -647,7 +647,10 @@ void run_psf_on_ranks(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S>
                     [&psfs](const std::size_t r, PsfEntry e) { psfs->add(r, std::move(e)); }, exec);
   if (!ranks.root()) return;
   static_cast<void>(snapshot->shell(snapshot->first())); // for seed_density(), if no function was calculated here
-  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot->first(), snapshot->last());
+  if (snapshot->all_shells_read())
+    fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot->first(), snapshot->last());
+  else
+    fmt::print("mpnrg: of snapshot {} only the manifest and shell {} were read by rank 0\n", P.mpnrg_snapshot.value(), snapshot->first());
   psfs->finish();
   if (spool) spool->remove();
 }
