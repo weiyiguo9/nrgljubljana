@@ -85,6 +85,10 @@ endforeach()
 add_executable(exact_vertex exact_vertex.cc)
 target_link_libraries(exact_vertex nrgljubljana_c project_warnings)
 nrgljubljana_apply_strict_floating_point(exact_vertex)
+# Unbroadened Keldysh correlators from a PSF file, for comparisons by hand. No test runs it.
+add_executable(keldysh_correlators keldysh_correlators.cc)
+target_link_libraries(keldysh_correlators nrgljubljana_c project_warnings Threads::Threads)
+nrgljubljana_apply_strict_floating_point(keldysh_correlators)
 foreach(case IN ITEMS poles kondo four_point four_point_truncated)
   set(test_name "scientific_mpnrg_vertex_${case}")
   add_test(NAME ${test_name}
