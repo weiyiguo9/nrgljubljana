@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -267,27 +269,28 @@ void report_condition(const FormalismResult &result, const std::string &label) {
   }
 }
 
-NRG::mpnrg::PsfFile read_file(const std::string &name) {
+// Calls use(reader) for a PSF file. The messages of exceptions begin with the name of the file.
+template<typename F> void with_file(const std::string &name, F &&use) {
   try {
-    return NRG::mpnrg::read_psf_file(name);
+    use(NRG::mpnrg::PsfReader(name));
   } catch (const std::exception &e) {
-    throw std::runtime_error(name + ": " + e.what());
+    const std::string message = e.what();
+    throw std::runtime_error(message.starts_with(name) ? message : name + ": " + message);
   }
 }
 
-// The PSFs of more than two operators, from one file after the other.
-PsfSource source_of(const PsfSet &set) {
-  return [&set](const auto &use) {
-    std::set<std::string> names;
+// The PSFs of three and more operators that a calculation with up to 'rank' operators needs. One of them is in memory at a time.
+PsfSource source_of(const PsfSet &set, const int rank, const Components &components) {
+  const auto required = required_psfs(rank, components);
+  return [&set, needed = std::set<OperatorNames>(required.begin(), required.end())](const auto &use) {
+    std::map<std::string, std::map<std::size_t, std::pair<double, const LargePsf *>>> files; // entries of each file
     for (const auto &twist : set.twists)
-      for (const auto &item : twist.large_entries) names.insert(item.second.file);
-    for (const auto &name : names) {
-      auto file = read_file(name);
-      for (auto &entry : file.entries) {
-        if (entry.operators.size() > 2) use(file.z, entry);
-        entry = {}; // releases the memory
-      }
-    }
+      for (const auto &[names, psf] : twist.large_entries)
+        if (needed.contains(names)) files[psf.file].emplace(psf.position, std::pair{twist.z, &psf});
+    for (const auto &[name, entries] : files)
+      with_file(name, [&entries, &use](const NRG::mpnrg::PsfReader &reader) {
+        for (const auto &item : entries | std::views::values) use(item.first, read_large_entry(reader, *item.second));
+      });
   };
 }
 
@@ -323,7 +326,7 @@ void run(Arguments a) {
     // Otherwise the result would replace its input.
     if (std::filesystem::exists(a.output) && std::filesystem::exists(name) && std::filesystem::equivalent(a.output, name))
       throw std::invalid_argument("The output file " + a.output + " is also an input file.");
-    merger.add(name, read_file(name));
+    with_file(name, [&merger, &name](const NRG::mpnrg::PsfReader &reader) { merger.add(name, reader); });
   }
   const auto set = merger.finish();
   if (a.operators == 0) a.operators = std::clamp(rank(set), smallest_rank, largest_rank);
@@ -378,7 +381,7 @@ void run(Arguments a) {
     contents.matsubara  = evaluate_matsubara(spectra, a.matsubara_points, matsubara_vertex_mesh(T, nu, nu_prime, a.matsubara_transfer, a.channel));
     report_condition(*contents.matsubara, "Matsubara");
     if (a.operators > 2 && contents.matsubara->has_vertex()) {
-      add_four_point_classes(*contents.matsubara, set, spectra, source_of(set), a.operators);
+      add_four_point_classes(*contents.matsubara, set, spectra, source_of(set, a.operators, a.options.components), a.operators);
       report_condition_of_vertex(*contents.matsubara);
     }
   }

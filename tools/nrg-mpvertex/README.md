@@ -89,8 +89,7 @@ takes a fraction of a second. Files with exact energies (`mpnrg_poles=true`) hav
 about 20 seconds or more; `--formalism matsubara` avoids this. A mesh from a file (`--mesh`) needs up to twice the time if it does not contain
 $-\omega$ for each $\omega$, because the responses to opposite frequencies and energies are calculated together.
 
-The PSFs of three and four operators are evaluated one after the other. Of the files, one at a time is in memory, and each is read twice. Distribute large PSFs
-over several files with the same $z$ if a file with all of them does not fit in memory.
+The PSFs of three and four operators are evaluated one after the other, and only one of them is in memory at a time. The PSFs of one $z$ can be in several files.
 
 The request file has one PSF per line: the operators in the order of the trace, separated by white space. `#`
 starts a comment. A single operator requests its expectation value.

@@ -28,11 +28,12 @@ using mpnrg::PsfFile;
 
 inline constexpr double same_z = 1e-9; // twists closer than this are the same
 
-// What is kept of a PSF with three or four operators. Its peaks are read again when they are evaluated.
-struct PsfSummary {
+// What is kept of a PSF with three or four operators. Its peaks are read when they are evaluated.
+struct LargePsf {
   Complex total_weight    = 0.0;
   double clamped_fraction = 0.0; // see detail::clamped_fraction()
   std::string file;
+  std::size_t position = 0; // in the file
 };
 
 // All PSFs of one twist.
@@ -40,7 +41,7 @@ struct Twist {
   double z = 0;
   std::string snapshot; // fingerprint of the calculation, if the files have one
   std::map<OperatorNames, PsfEntry> entries;         // one and two operators
-  std::map<OperatorNames, PsfSummary> large_entries; // three and four operators
+  std::map<OperatorNames, LargePsf> large_entries;   // three and four operators
 
   [[nodiscard]] const PsfEntry &at(const OperatorNames &names) const {
     const auto it = entries.find(names);
@@ -91,23 +92,73 @@ inline void check_sum(const PsfEntry &entry, const std::string &name) {
 }
 
 // Largest weight of an axis outside the grid, relative to the sum of the absolute weights.
-[[nodiscard]] inline double clamped_fraction(const PsfEntry &entry) {
-  double total = 0.0, largest = 0.0;
-  for (const auto &w : entry.weights) total += std::abs(w);
-  for (const auto &w : entry.clamped_weight)
-    if (std::abs(w) > 0.0) largest = std::max(largest, std::abs(w) / total);
+[[nodiscard]] inline double clamped_fraction(const std::vector<Complex> &clamped_weight, const double absolute_weight) {
+  double largest = 0.0;
+  for (const auto &w : clamped_weight)
+    if (std::abs(w) > 0.0) largest = std::max(largest, std::abs(w) / absolute_weight);
   return largest;
+}
+[[nodiscard]] inline double clamped_fraction(const PsfEntry &entry) {
+  return clamped_fraction(entry.clamped_weight, mpnrg::absolute_weight(entry.weights));
 }
 
 } // namespace detail
 
-// Merges the files one after the other, so that only one of them has to be in memory besides the result. The peaks are moved, not copied.
-// Of PSFs with more than two operators only a summary is kept.
+// Merges files that contain parts of one calculation. Of PSFs with more than two operators, only the total weight and the weight beyond the
+// grid are kept. The peaks of these PSFs are not read from the files, see read_large_entry().
 class PsfMerger {
  public:
+  void add(const std::string &name, const mpnrg::PsfReader &file) {
+    auto &twist = add_header(name, file.header());
+    for (std::size_t k = 0; k < file.size(); k++) {
+      const auto names = file.operators(k);
+      check_new(name, twist, names);
+      if (names.size() <= 2) {
+        add_small(name, twist, file.entry(k));
+      } else {
+        const auto s = file.summary(k);
+        twist.large_entries.emplace(names, LargePsf{s.total_weight, detail::clamped_fraction(s.clamped_weight, s.absolute_weight), name, k});
+      }
+    }
+  }
+
+  // The same for a file in memory
   void add(const std::string &name, PsfFile file) {
     auto entries = std::move(file.entries);
     file.entries.clear();
+    auto &twist = add_header(name, file);
+    for (std::size_t k = 0; k < entries.size(); k++) {
+      auto &entry = entries[k];
+      check_new(name, twist, entry.operators);
+      if (entry.operators.size() <= 2) {
+        add_small(name, twist, std::move(entry));
+      } else {
+        detail::check_sum(entry, name);
+        twist.large_entries.emplace(entry.operators, LargePsf{entry.total_weight, detail::clamped_fraction(entry), name, k});
+      }
+    }
+  }
+
+  // The merged files, with the twists in the order of z.
+  [[nodiscard]] PsfSet finish() {
+    if (set_.twists.empty()) throw std::runtime_error("No PSF files.");
+    std::sort(set_.twists.begin(), set_.twists.end(), [](const Twist &a, const Twist &b) { return a.z < b.z; });
+    return std::move(set_);
+  }
+
+ private:
+  static void check_new(const std::string &name, const Twist &twist, const OperatorNames &names) {
+    if (twist.contains(names))
+      throw std::runtime_error(fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(names, " "), twist.z));
+  }
+  static void add_small(const std::string &name, Twist &twist, PsfEntry entry) {
+    detail::check_sum(entry, name);
+    const auto names = entry.operators;
+    twist.entries.emplace(names, std::move(entry));
+  }
+
+  // Returns the twist to which the file belongs.
+  Twist &add_header(const std::string &name, const PsfFile &file) {
     if (set_.twists.empty()) start(name, file);
     const auto &first = set_.header;
     const auto equal = [&name, &reference_name = first_name_](const auto &a, const auto &b, const std::string &what) {
@@ -143,26 +194,9 @@ class PsfMerger {
         throw std::runtime_error(fmt::format("{} belongs to another calculation (snapshot) than the other files with z={}.", name, file.z));
       twist->snapshot = it->second;
     }
-    for (auto &entry : entries) {
-      detail::check_sum(entry, name);
-      const auto names = entry.operators;
-      if (twist->contains(names))
-        throw std::runtime_error(fmt::format("{}: the PSF of ({}) for z={} is present more than once.", name, fmt::join(names, " "), file.z));
-      if (names.size() <= 2)
-        twist->entries.emplace(names, std::move(entry));
-      else
-        twist->large_entries.emplace(names, PsfSummary{entry.total_weight, detail::clamped_fraction(entry), name});
-    }
+    return *twist;
   }
 
-  // The merged files, with the twists in the order of z.
-  [[nodiscard]] PsfSet finish() {
-    if (set_.twists.empty()) throw std::runtime_error("No PSF files.");
-    std::sort(set_.twists.begin(), set_.twists.end(), [](const Twist &a, const Twist &b) { return a.z < b.z; });
-    return std::move(set_);
-  }
-
- private:
   void start(const std::string &name, const PsfFile &file) {
     if (file.symtype != "QSZ") throw std::runtime_error(fmt::format("{}: symmetry type {}, only QSZ is supported.", name, file.symtype));
     if (file.interaction != supported_interaction)
@@ -177,6 +211,14 @@ class PsfMerger {
   std::string first_name_;
   std::map<std::string, std::pair<mpnrg::PsfOperator, std::string>> operators_; // each with the file that defines it
 };
+
+// Reads a PSF with more than two operators, with its peaks.
+[[nodiscard]] inline PsfEntry read_large_entry(const mpnrg::PsfReader &file, const LargePsf &psf) {
+  auto entry = file.entry(psf.position);
+  detail::check_sum(entry, psf.file);
+  entry.bins = std::vector<int>(); // The energies are sufficient, and each entry can be large. Unlike = {}, this releases the memory.
+  return entry;
+}
 
 [[nodiscard]] inline PsfSet merge_psf_files(std::vector<NamedPsfFile> files) {
   PsfMerger merger;
