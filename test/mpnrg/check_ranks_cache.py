@@ -53,7 +53,7 @@ def main():
     requests = [line for line in (work / "request").read_text().splitlines() if line.split("#")[0].strip()]
     large = sum(len(line.split("#")[0].split()) > 2 for line in requests)
 
-    def snapshot(name, ranks, **settings):
+    def snapshot(name, ranks, data=data, **settings):
         directory = work / name
         write_param(directory, dict(PARAM, mpnrg="snapshot", resume="true", **settings))
         shutil.copy(data, directory)
@@ -123,6 +123,27 @@ def main():
     snapshot("snapshot_keep", 0, keep=25)
     write = dict(mpnrg_cache="../cache", keep=25)
     assert cached(psf("other_snapshot", source="snapshot_keep", **write)) == 0
+
+    # Functions of one and two operators only, and exact poles of a chain without truncation: calculated by rank 0
+    (work / "two_point").write_text("d_up ddag_up\nddag_up d_up\nn_up\n")
+    psf("two_serial", mpnrg_request="../two_point")
+    psf("two_ranks", 2, mpnrg_request="../two_point")
+    same("two_ranks", "two_serial")
+    (work / "poles_request").write_text("d_up ddag_up\nd_up ddag_up n_down\n")
+    short = dict(Nmax=2, keep=1000)
+    write_param(work / "init_short", dict(PARAM, **short))
+    run([nrginit], work / "init_short")
+    short_data = work / "init_short" / "data"
+    snapshot("snapshot_short", 0, data=short_data, **short)
+    poles = dict(mpnrg_request="../poles_request", mpnrg_poles="true", **short)
+    for name, ranks in (("poles_serial", 0), ("poles_ranks", 2)):
+        directory = work / name
+        write_param(directory, dict(PARAM, mpnrg="psf", mpnrg_snapshot="../snapshot_short/ckpt", **poles))
+        shutil.copy(short_data, directory)
+        run(([*mpiexec, ranks] if ranks else []) + [nrg], directory)
+    result = subprocess.run([h5diff, work / "poles_serial" / "psf.h5", work / "poles_ranks" / "psf.h5", "/psf", "/psf"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert result.returncode == 0 and not result.stdout.strip(), result.stdout[:2000]
 
     psf("too_little_memory", 3, mpnrg_memory=1e-6, error="GB of memory")
     psf("no_snapshot", 2, source="nowhere", error="is not a complete snapshot")
