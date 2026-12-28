@@ -260,6 +260,11 @@ result does not depend on the number of ranks, bit for bit, if the BLAS/LAPACK l
 one thread. The log of rank 0 lists the number of functions and the time of each rank. Functions of one and two operators and
 `mpnrg_poles=true` are calculated by rank 0 alone. See [Parallelism](parallelism.md#mpi-in-mpnrgpsf-runs) for the memory and threads.
 
+The gain in time has not been measured on a cluster. The equality of the results was tested for 1, 2 and 3 ranks on short chains. The
+functions are divided with cost estimates from one small `QSZ` calculation, so the ranks may finish at different times. On a laptop
+with four fast cores that was busy with other work, 4 ranks took about 0.7 of the time of one process with threaded BLAS/LAPACK
+(`keep=100`, 2 bins per decade).
+
 #### Cache
 
 With `mpnrg_cache=DIR` each finished function of three or four operators is written to `DIR`, and a later run takes it from there
