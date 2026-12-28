@@ -56,6 +56,23 @@ calculated by rank 0, which also holds all data in memory. Therefore
 
 `log=M` prints the distribution of the sectors. The results do not depend on the number of ranks, except for rounding.
 
+### MPI in mpnrg=psf Runs
+
+An [`mpnrg=psf` run](mpnrg.md#mpi-ranks) has no diagonalizations. Its ranks divide the partial spectral functions of three and four
+operators between them, and this is where MPI helps most: use one rank for each core, or for each group of cores that the memory
+allows. An `mpnrg=snapshot` run is an ordinary NRG run and uses MPI for diagonalizations only.
+
+- All ranks read `param`, `data`, the request and the snapshot, and write their results to `mpnrg_cache` or, without it, to the
+  temporary directory `psf.h5.parts` (the name of `mpnrg_output` with `.parts` appended), which rank 0 removes at the end. A run that
+  fails leaves it behind, and the next run with the same output removes it. They need a common
+  file system, and the same directory of the run.
+- `mpnrg_memory` is the limit of **one rank**. The default is 70% of the memory of the node divided by the number of ranks on it.
+  Each rank holds its own copy of the shell it works on and of the composites, so that the memory of a node does not grow with its
+  number of cores as the number of ranks does. If a rank needs several passes, use fewer ranks on each node.
+- `taskth` is the number of application threads of **each rank**. Keep the product of the numbers of ranks on a node, of `taskth`
+  and of BLAS/LAPACK threads at or below the number of its cores, e.g. with `OMP_NUM_THREADS=1`.
+- The functions are divided before the calculation, from estimates of their cost. The ranks do not take over work from each other.
+
 ## Memory And Disk Space
 
 The eigenvectors of all sectors of an iteration are in memory at the same time. For $n_I$ states in sector $I$ **before** truncation

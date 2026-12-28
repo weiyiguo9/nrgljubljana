@@ -168,7 +168,8 @@ the four-point vertex to [`mpvertex.h5`](hdf5-output.md#mpvertexh5). With PSFs o
 three and four operators (`--operators 4`) it is complete.
 
 The request can be divided between several runs with the same snapshot, for example on different computers. `nrg-mpvertex` accepts any number of files
-for one $z$. Keep lines with the same second and third operator together, because these PSFs share a large part of the work.
+for one $z$. Keep lines with the same second and third operator together, because these PSFs share a large part of the work. To run
+one request on several processors or computers it is simpler to use [MPI](#mpi-ranks).
 
 ### Frequency Grid
 
@@ -245,6 +246,35 @@ than 4 per decade can be necessary, and at low temperatures the vertex needs a l
   some work. The run stops with a message if a single function does not fit. The estimate does not contain the program itself and the fragmentation of the
   memory: up to 0.6 GB more was used in the measurements. The default, 70% of the memory of the computer, does not know the limit of a batch system:
   set `mpnrg_memory` below the memory of the job there.
+
+The log ends the calculation of these functions with a line `mpnrg: time in s:` with the time spent in its parts. In a small calculation
+(`keep=100`, 4 bins per decade, 528 functions) the traces of the single functions took about 80% of the time, the composites
+about 12%, and reading the shells, propagating the operators and `Y` and `Z` a few percent.
+
+#### MPI Ranks
+
+`mpiexec -n N nrg` divides the functions of three and four operators between $N$ ranks, such that functions which share
+composite operators stay together. Each rank reads the snapshot itself, so that all of them must see the directory of the run and the
+snapshot, e.g. on the parallel file system of a cluster. The composites which several ranks need are calculated by each of them. The
+result does not depend on the number of ranks, bit for bit, if the BLAS/LAPACK library gives the same results in each run, e.g. with
+one thread. The log of rank 0 lists the number of functions and the time of each rank. Functions of one and two operators and
+`mpnrg_poles=true` are calculated by rank 0 alone. See [Parallelism](parallelism.md#mpi-in-mpnrgpsf-runs) for the memory and threads.
+
+#### Cache
+
+With `mpnrg_cache=DIR` each finished function of three or four operators is written to `DIR`, and a later run takes it from there
+instead of calculating it. This is of use if a request is extended or divided between runs, or if a run is repeated after it was
+stopped. A run stores the functions of a pass over the snapshot when the pass is complete, so that a run with one pass stores
+nothing until its end; several ranks store their results independently.
+
+An entry is used only if all of the following are the same: the program (a hash of the library or executable that contains the
+calculation, so that every new build starts anew), the parameters and the files of the snapshot, the grid and the operators. A
+different `mpnrg_bins`, `mpnrg_emin` or `mpnrg_emax` therefore calculates everything again, and so does a request which changes the
+upper end of the default grid, e.g. the first one with four operators. A repeated `mpnrg=snapshot` run also does, unless all its
+files have the same contents. A damaged file is reported with a warning and replaced. `DIR` can be shared by runs that work at the same
+time, and can be deleted at any time when no run uses it. Old entries are not removed.
+
+Nothing else is cached: a change of the grid requires the calculation of all functions.
 
 ## Files
 

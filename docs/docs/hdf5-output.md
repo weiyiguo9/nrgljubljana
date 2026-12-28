@@ -100,7 +100,7 @@ unit of energy of the model. Single values are arrays with one element.
 | `meta/numbers/zero_tol` | Energies up to this value are those of degenerate states. For poles it is not applied to the energies in the file. |
 | `meta/numbers/max_transition`, `GS_energy` | Bound for the energies of all peaks; ground-state energy of the chain |
 | `meta/strings/solver_symtype` | `symtype` of the run, `QSZ` or `QS` |
-| `meta/strings/snapshot`, `data_fingerprint` | Labels that are equal for files from the same snapshot, and for files with the same `data` |
+| `meta/strings/snapshot`, `data_fingerprint` | Labels that are equal for files from snapshots with the same model and truncation parameters, `data` and `chain_file`, and for files with the same `data` |
 | `grid/n_dec`, `grid/M`, `grid/eps_min`, `grid/eps_max`, `grid/zero_tol` | [Grid](mpnrg.md#frequency-grid); only for `binned` |
 | `grid/points` | The $2M+1$ points in increasing order. Bin $b=-M,\ldots,M$ is at position $b+M$. |
 | `operators/count`, `operators/names` | Operators that occur in the file |
