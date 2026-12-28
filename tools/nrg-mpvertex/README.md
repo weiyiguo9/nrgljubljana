@@ -330,8 +330,9 @@ Apple M4,
 | $10^7$ | $4\times4\times1$ | 0.12 s | 0.05 s | 18 s |
 | $10^7$ | $32\times32\times1$ | 1.2 s | 0.37 s | 143 s |
 
-The input takes longer: a PSF with $10^7$ bins has 280 MB in the file and 0.5 GB in memory, and is read in 8 s. Few frequencies therefore reduce the time of the
-evaluation, but the number of PSFs determines the total time.
+Reading the files can take longer. The 384 PSFs of `uudd` with 8 bins per decade, `keep=300` and $T=10^{-5}$ have 1.7 GB. With `-j 4` the evaluation takes 10 s for
+$2\times2\times2$ and 12 s for $32\times32\times1$ frequencies, including the input, and needs 0.3 GB of memory. The [calculation of the PSFs](../../docs/docs/mpnrg.md#cost-of-three-and-four-operators)
+takes much longer than that.
 
 The error from the bins decreases with the square of the distance of the grid points if each energy is distributed on its own. If $\varepsilon_2$ is instead the sum of the grid points of
 $\varepsilon_1$ and $\varepsilon_2-\varepsilon_1$, distributed between grid points once more, it is displaced by the distance of the grid points at $\varepsilon_1$. The order is the same only if
@@ -347,6 +348,18 @@ this distance is smaller than $T$. For a small Anderson model at the energies 0.
 | $10^{-5}$ | sum | 244 | 0.06 | 0.02 | 0.006 |
 
 If the two grid points nearly cancel, the error is proportional to $1/T$. A finer grid does not exclude this.
+
+Truncation is a further source of errors. At low temperatures the vertex is a small difference of large terms, and the program reports large condition numbers. An example is the
+symmetric Anderson model with $U=0.2$, $\Gamma=0.02$, $\Lambda=2$ and $T=10^{-5}$, far below the Kondo temperature, with one value of $z$. In the Kondo regime
+$Z\thinspace\Gamma_{\uparrow\uparrow\downarrow\downarrow}/(\pi\Gamma)$ at the lowest frequencies should be close to 1 (the Wilson ratio minus 1), with $Z$ from $\Sigma_S$ at $\nu=\pi T$:
+
+| `keep` | `mpnrg_bins` | $\Gamma_{\uparrow\uparrow\downarrow\downarrow}$ at $\nu=\nu'=\pi T$, $\omega=0$ | $Z$ | $Z\Gamma_{\uparrow\uparrow\downarrow\downarrow}/(\pi\Gamma)$ |
+| --- | --- | --- | --- | --- |
+| 300 | 4 | 1.42 | 0.061 | 1.39 |
+| 300 | 8 | 1.62 | 0.066 | 1.71 |
+| 1000 | 4 | 0.98 | 0.059 | 0.92 |
+
+The core alone is about 13, and it changes by only about 15% between these calculations. Check the convergence in `keep`, `mpnrg_bins` and the number of $z$ for the vertex itself, not for its classes.
 
 ## Broadening
 

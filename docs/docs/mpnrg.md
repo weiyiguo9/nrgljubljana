@@ -211,7 +211,8 @@ and to about a day or more. The time is proportional to the number of shells, an
 the results is proportional to the number of functions and to the third power of the number of bins.
 
 To reduce the cost, reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
-than 4 per decade can be necessary: compare the results for two values.
+than 4 per decade can be necessary, and at low temperatures the vertex needs a large `keep`, see the
+[example](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators). Compare the results for two values.
 
 - `taskth` has an effect only in programs with [application OpenMP](parallelism.md). The gain depends on the computer. If the cores share the units for matrix products, as on
   Apple processors, it is small.
