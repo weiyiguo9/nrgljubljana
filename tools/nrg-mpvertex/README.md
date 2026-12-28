@@ -17,10 +17,10 @@ The classes depend on the number of operators in the PSFs:
 | `--operators` | Classes | Vertex | Formalism |
 | --- | --- | --- | --- |
 | 2 | $\Gamma_{\rm bare}$, $K_1$ | up to the order $U^2$ | Matsubara and Keldysh |
-| 3 | also $K_2$, $K_2'$ | up to the order $U^3$ | Matsubara |
-| 4 | also the core | complete | Matsubara |
+| 3 | also $K_2$, $K_2'$ | up to the order $U^3$ | Matsubara and Keldysh |
+| 4 | also the core | complete | Matsubara and Keldysh |
 
-The Keldysh vertex contains $\Gamma_{\rm bare}$ and $K_1$ only, for each number of operators.
+The PSFs are the same for both formalisms.
 
 ## Example
 
@@ -36,6 +36,7 @@ The first command writes the list of the required PSFs, the last one `mpvertex.h
 nrg-mpvertex --request psf.request --operators 4 --spins uudd
 # run nrg for each z, then
 nrg-mpvertex -j 4 --formalism matsubara --spins uudd --matsubara-nu=-1,0 --matsubara-transfer 0,1 */psf.h5
+nrg-mpvertex -j 4 --formalism keldysh --spins uudd --keldysh-vertex 20 --keldysh-transfer 0 -o keldysh.h5 */psf.h5
 ```
 
 The
@@ -85,7 +86,7 @@ order. The calculations with different $z$ have equal weights; the program print
 spaced. The files can contain binned or exact energies, but not a mixture.
 
 The time of the Keldysh evaluation is proportional to the number of peaks times the number of frequencies. With binned energies it
-takes a fraction of a second. Files with exact energies (`mpnrg_poles=true`) have thousands of peaks per PSF already for short chains and take
+takes a fraction of a second for two operators; see [below](#time-and-accuracy-of-the-classes-with-three-and-four-operators) for larger PSFs. Files with exact energies (`mpnrg_poles=true`) have thousands of peaks per PSF already for short chains and take
 about 20 seconds or more; `--formalism matsubara` avoids this. A mesh from a file (`--mesh`) needs up to twice the time if it does not contain
 $-\omega$ for each $\omega$, because the responses to opposite frequencies and energies are calculated together.
 
@@ -244,11 +245,22 @@ The arguments follow from the frequencies of the legs: $\nu_r=\omega_1$ in each 
 In the Keldysh formalism each of the 16 components is
 
 $$
-\Gamma^{k_1k_2k_3k_4}=\Gamma_{\rm bare}^{k_1k_2k_3k_4}+\frac{1}{2}\sum_r K_1^{r,k_{ij}k_{kl}},
+\Gamma^{k_1k_2k_3k_4}=\Gamma_{\rm bare}^{k_1k_2k_3k_4}+\sum_r\left[\frac{1}{2}K_1^{r,k_{ij}k_{kl}}
++\frac{1}{\sqrt{2}}\left(K_2^{r,k_{kl}k_ik_j}+K_2'^{r,k_{ij}k_kk_l}\right)\right]+\Gamma_{\rm core}^{k_1k_2k_3k_4},
 $$
 
-with $k_{ij}=1$ if $k_i+k_j$ is even and $k_{ij}=2$ if it is odd (Eq. 72). $\Gamma_{\rm bare}$ has the additional factor $1/2$ for an odd sum
-$k_1+k_2+k_3+k_4$ and vanishes for an even sum.
+where $(ij)$ and $(kl)$ are the pairs of legs of $K_1^r$ in the order given above, with $k_{ij}=1$ if $k_i+k_j$ is even and $k_{ij}=2$ if it is odd (Eq. 72). $\Gamma_{\rm bare}$ has the additional factor $1/2$ for an odd sum
+$k_1+k_2+k_3+k_4$ and vanishes for an even sum. $\Gamma^{2222}=0$. The amputation multiplies the Keldysh index of a leg by matrices (Eq. 102):
+
+$$
+G[\ldots,\bar{x}_i,\ldots]=X G[\ldots,q_i,\ldots]-\Sigma_L(\omega_i)\thinspace G[\ldots,d_i,\ldots]\quad(i=1,3),
+$$
+
+$$
+G[\ldots,\bar{x}_i,\ldots]=G[\ldots,q^\dagger_i,\ldots]X-G[\ldots,d^\dagger_i,\ldots]\thinspace\Sigma_R(-\omega_i)\quad(i=2,4).
+$$
+
+A fully retarded component has a single index 1, for example $2\Gamma^{1222}$, which is the analytic continuation of the Matsubara vertex.
 
 ### Size of the vertex
 
@@ -257,7 +269,7 @@ the requested $\nu,\nu'$ and $\omega$, and the core for each $\omega$ as a matri
 shows how to add them. For 256 positive $\nu$ and 33 transfer frequencies $K_1$ has 1.6 MB for both formalisms.
 
 `--dense-vertex` also writes the sum of the classes that are present, for all Keldysh components. With all six spin components the size of the file is 96 bytes per point $(\nu,\nu',\omega)$ on
-Matsubara frequencies and 1.5 kB in the Keldysh formalism, 14 GB in this example. The program calculates and writes one matrix in
+Matsubara frequencies and 1.5 kB in the Keldysh formalism, 14 GB in this example. Without this option the core on real frequencies has 256 bytes per point and spin component. The program calculates and writes one matrix of the sum in
 $\nu$ and $\nu'$ at a time, so the memory does not depend on the number of transfer frequencies.
 
 ### Correlators of three and four operators
@@ -288,6 +300,34 @@ $$
 
 in $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$, and $-\beta\thinspace\delta_{\omega_C,0}\langle C\rangle G[d_a,d_c^\dagger]$ in $G[C,d_a,d_c^\dagger]$ with a contact $C$.
 
+### Correlators of three and four operators on real frequencies
+
+With $\Omega_j=\omega_{p_1}+\ldots+\omega_{p_j}$, each order $p$ of $l$ operators has $l$ retarded kernels, $s=1,\ldots,l$ ([Kugler, Lee and von Delft](https://arxiv.org/abs/2101.00707), Eqs. 52, 63 and 67),
+
+$$
+K^{[s]}=\prod_{j=1}^{s-1}\frac{1}{\Omega_j-i0-\varepsilon_j}\prod_{j=s}^{l-1}\frac{1}{\Omega_j+i0-\varepsilon_j}.
+$$
+
+If $s_1<s_2<\ldots$ are the positions in the order $p$ of the operators with the Keldysh index 2, then
+
+$$
+G^{k_1\ldots k_l}=\frac{2}{2^{l/2}}\sum_p\mathrm{sgn}(p)\int d\varepsilon_1\ldots d\varepsilon_{l-1}\thinspace S[O_{p_1},\ldots,O_{p_l}]\left(K^{[s_1]}-K^{[s_2]}+K^{[s_3]}-\ldots\right).
+$$
+
+For two operators this is the matrix above. A peak is broadened in each $\varepsilon_j$ on its own, with the [kernel](#broadening) for fermionic correlators if the first $j$ operators
+change the fermion parity, and with that for bosonic ones otherwise.
+
+The disconnected part contains $\delta$ functions of the frequencies. It is subtracted for each $z$ from the PSFs before they are broadened ([Lee, Kugler and von Delft](https://arxiv.org/abs/2101.00708), Eq. 78):
+
+$$
+S^{\rm dis}[O_1,O_2,O_3,O_4]=S_{12}(\varepsilon_1)S_{34}(\varepsilon_3)\delta(\varepsilon_2)-S_{13}(\varepsilon_1)S_{24}(\varepsilon_3)\delta(\varepsilon_2-\varepsilon_1-\varepsilon_3)
++\delta(\varepsilon_3-\varepsilon_1)\int d\varepsilon\thinspace S_{14}(\varepsilon_1)S_{23}(\varepsilon)\delta(\varepsilon_2-\varepsilon_1-\varepsilon),
+$$
+
+and $\langle C\rangle S[d_a,d^\dagger_c]$ for a contact $C$. With bins, $\varepsilon_1+\varepsilon$ is divided between two grid points. The PSFs of the solver for two and for four operators
+differ by the errors of the bins and of the truncation, so a small part remains; it is largest where a bosonic frequency $\omega_r$ vanishes. In the same place, transitions without change of energy
+contribute a peak of the width $\gamma$, as in $K_1$.
+
 ### Disconnected part and zero frequency
 
 This section refers to correlators of two operators. $K_1$ contains the connected correlators. Unless the solver has done it, the program subtracts $\langle O_1\rangle\langle O_2\rangle$ from the PSFs at
@@ -309,7 +349,7 @@ retarded function at $\omega=0$ therefore differs from $G(0)$ if such transition
 
 ## Time and accuracy of the classes with three and four operators
 
-The time for one PSF of four operators is proportional to
+On Matsubara frequencies, the time for one PSF of four operators is proportional to
 
 $$
 N F_3+P_{12}(F_{23}+F_0)+P_1F,
@@ -333,6 +373,13 @@ Apple M4,
 Reading the files can take longer. The 384 PSFs of `uudd` with 8 bins per decade, `keep=300` and $T=10^{-5}$ have 1.7 GB. With `-j 4` the evaluation takes 10 s for
 $2\times2\times2$ and 12 s for $32\times32\times1$ frequencies, including the input, and needs 0.3 GB of memory. The [calculation of the PSFs](../../docs/docs/mpnrg.md#cost-of-three-and-four-operators)
 takes much longer than that.
+
+On real frequencies the time for one PSF of four operators is proportional to $NF_3+2P_{12}F_{23}+3P_1F$, where $F$ is the number of points of the core and $F_3$ and $F_{23}$ are defined
+as above, for the real frequencies. Complex matrices are expected to take two to three times as long. The time is expected to increase linearly with the number of transfer frequencies, and with a power of `mpnrg_bins` between 2
+(the second term, for many frequencies) and 3 (the first). The memory is that of one PSF, of the output and of the
+tables of the responses, about 16 bytes times $F$ and the number of grid points for each energy axis of up to 256 points per thread. For 384 PSFs with $N\le65\thinspace000$ (`keep=100`, 4 bins per decade) and $41\times41\times1$ frequencies the
+program took 7 s for both formalisms with `-j 3`, on an Apple M4 that was busy with other work, and needed 0.16 GB. Larger files have not been measured. Exact energies take much longer than
+bins, because the number of different energies is larger; use few frequencies.
 
 The error from the bins decreases with the square of the distance of the grid points if each energy is distributed on its own. If $\varepsilon_2$ is instead the sum of the grid points of
 $\varepsilon_1$ and $\varepsilon_2-\varepsilon_1$, distributed between grid points once more, it is displaced by the distance of the grid points at $\varepsilon_1$. The order is the same only if
@@ -368,7 +415,7 @@ The results for the two values of $z$ differ by about 30%. The core alone is abo
 
 ## Broadening
 
-The Matsubara functions are not broadened. For real frequencies each peak of a PSF is broadened before the correlators are formed:
+The Matsubara functions are not broadened. For real frequencies each peak of a PSF is broadened before the correlators are formed, for more than two operators in each energy:
 
 - `log-gaussian` (Eq. E4): a log-Gaussian of the relative width $\sigma$, symmetric for fermionic and centered for bosonic correlators, convolved with the
   derivative of the Fermi function of width $\gamma$. Peaks at zero energy have the width $\gamma$ only.
@@ -403,11 +450,12 @@ In the Keldysh formalism both refer to the retarded functions, with `per-z` to t
 
 With PSFs of three or four operators there are two more:
 
-- `vertex_condition_G`: the largest `condition_G` at the frequencies of the legs, where the amputation divides by $G$;
+- `vertex_condition_G`, and `keldysh_vertex_condition_G` for real frequencies: the largest `condition_G` at the frequencies of the legs, where the amputation divides by $G$;
 - `condition` in the group `vertex`, with the core: the sum of the absolute values of all contributions to $\Gamma$ divided by $\lvert\Gamma\rvert$, for each point. A
   contribution is $\Gamma_{\rm bare}$, $K_1^r$, a disconnected part, or the term of one PSF with the factors of its amputation. It approaches 1 at large
   frequencies and is largest at small ones: about 65 at low temperatures for a small Anderson model with a finite $G(i\omega\to0)$. If $G$ vanishes there, as in a
-  particle-hole symmetric model with a gap, it is proportional to $1/T$.
+  particle-hole symmetric model with a gap, it is proportional to $1/T$. In the Keldysh formalism the absolute value is the norm of the vector of the 16 components, and the disconnected
+  part is contained in the PSF.
 
 A warning is printed if one of these numbers exceeds 1000.
 
@@ -418,7 +466,10 @@ the vertex with its Lehmann sum over four operators, and with the kernels of the
 Matsubara correlators of three and four operators. `mpvertex_four_point` compares the complete vertex for all spin
 components with the amputated connected correlator of exact diagonalization, $K_2$ and $K_2'$ with Eq. (120), and the Hubbard atom at half filling with the formulas of
 [Thunström et al.](https://doi.org/10.1103/PhysRevB.98.235107), Eqs. (2), (3), (6a), (10)–(12) and Table I. It also tests the orders in $U$, crossing symmetry, the limit of large
-$\nu'$ and the convergence with the density of the grid. `mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
+$\nu'$ and the convergence with the density of the grid. `mpvertex_keldysh_vertex` compares the
+Keldysh correlators of up to four operators, for all components, with the evolution in time of exact eigenstates, and the connected PSFs with Wick's theorem. The vertex is compared with the connected correlator divided by
+the Green functions, in the limit of a small width, and with the matrices of Eq. (102) written out. Crossing symmetry, complex conjugation and causality hold at any width.
+`mpvertex_cli` runs the program and adds up the terms of the vertex in its output.
 
 `mpnrg_three_stages` (`test/mpnrg/check_three_stages.py`) runs `nrg` for two $z$ with the request of the program and evaluates the two files.
 With `TEST_SCIENTIFIC=ON`, `scientific_mpnrg_vertex_*` compare $G$ on Matsubara frequencies with the FDM function of `nrg`, and test

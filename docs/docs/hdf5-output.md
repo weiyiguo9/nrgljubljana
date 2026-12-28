@@ -154,7 +154,7 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 | `<f>/<s>/{condition_G,condition_Sigma_S}` | Condition numbers, one per fermionic frequency |
 | `<f>/K1/<r>/<spins>` | $K_1^r(\omega_r)$, one row per bosonic frequency. Missing if it vanishes for these spins, or if they were not selected with `--spins`. |
 | `<f>/vertex/channel` | Parametrization `t`, `p` or `a` |
-| `diagnostics/vertex_condition_G` | Largest condition number of $G$ at the frequencies of the legs; only with $K_2$ |
+| `diagnostics/vertex_condition_G`, `diagnostics/keldysh_vertex_condition_G` | Largest condition number of $G$ at the frequencies of the legs, for `matsubara` and for `keldysh`; only with $K_2$ |
 | `<f>/vertex/classes`, `<f>/vertex/spins` | Names of the classes that the vertex contains, from `bare`, `K1`, `K2`, `K2_prime` and `core`, and of its spin components. They are the same for all components in the file. |
 | `<f>/vertex/nu`, `<f>/vertex/omega` | Frequencies $\nu$ and transfer frequencies $\omega$ |
 | `<f>/vertex/nu_prime/<r>` | For the channel `<r>` of the parametrization, the frequencies $\nu'$. For the others, only with $K_2'$, the values of $\nu'_r$ that occur for the frequencies $\nu,\nu',\omega$, in increasing order |
@@ -165,7 +165,9 @@ defines the quantities. `<f>` is `matsubara` or `keldysh`, `<s>` is `up` or `dow
 | `matsubara/vertex/K2/<r>/<spins>` | $K_2^r(\nu_r,\omega_r)$; rows `nu`, columns `transfer/<r>`. Missing if it vanishes for these spins. |
 | `matsubara/vertex/K2_prime/<r>/<spins>` | $K_2'^r(\nu'_r,\omega_r)$; rows `nu_prime/<r>`, columns `transfer/<r>`. Missing if it vanishes for these spins. |
 | `matsubara/vertex/core/<n>/<spins>` | The core for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
-| `matsubara/vertex/condition/<n>/<spins>` | Condition number of $\Gamma$ for the same points |
+| `keldysh/vertex/K2/<r>/<spins>/<k>`, `keldysh/vertex/K2_prime/<r>/<spins>/<k>` | $K_2^r$ and $K_2'^r$, with the rows and columns given above, for the Keldysh indices `<k>`, `111` to `222`, of the contact and of the two legs that are not in it, in the order of the leg numbers; without the factor $1/\sqrt{2}$ |
+| `keldysh/vertex/core/<n>/<spins>/<k>` | The core for the Keldysh component `<k>`, `1111` to `2222` |
+| `<f>/vertex/condition/<n>/<spins>` | Condition number of $\Gamma$ for the same points; only with the core. With `keldysh` one number for all components |
 | `matsubara/vertex/<n>/<spins>` | Only with `--dense-vertex`: $\Gamma$, the sum of the classes in `classes`, for the element `<n>` (from 0) of `omega`; rows $\nu$, columns $\nu'$ |
 | `keldysh/vertex/<n>/<spins>/<k>` | The same for the Keldysh component `<k>`, `1111` to `2222` |
 
@@ -208,7 +210,9 @@ with h5py.File("mpvertex.h5") as f:
 ```
 
 In the Keldysh formalism `bare` is multiplied by $1/2$ for an odd sum $k_1+k_2+k_3+k_4$ and by 0 for an even sum, and `K1` by $1/2$. Its column is that
-of the indices $k_{ij}k_{kl}$, defined in the guide, for the pairs of legs (12)(34), (13)(24) and (14)(23) in the channels `t`, `p` and `a`.
+of the indices $k_{ij}k_{kl}$, defined in the guide, for the pairs of legs (12)(34), (13)(24) and (14)(23) in the channels `t`, `p` and `a`. `K2` contains the first of
+these pairs as legs and the second as the contact, and `K2_prime` the reverse. For `t`, for example, the component $k_1k_2k_3k_4$ of $\Gamma$ contains `K2/t/<spins>/<k>` with
+`<k>` $=k_{34}k_1k_2$ and `K2_prime/t/<spins>/<k>` with `<k>` $=k_{12}k_3k_4$, both multiplied by $1/\sqrt{2}$, and `core/<n>/<spins>/<k>` with `<k>` $=k_1k_2k_3k_4$.
 
 ## Shell Indices
 
