@@ -88,6 +88,25 @@ struct MultiPointEstimate {
   std::size_t group = 1;  // number of composites F_BC between all states in memory
 };
 
+// Wall time spent in the parts of the calculation, in seconds
+struct MultiPointTimes {
+  double primitives = 0; // forward pass of the primitive operators
+  double load = 0;       // reading a shell and propagating the operators to all its states
+  double duals = 0;      // Y and Z
+  double three = 0;      // PSFs of three operators
+  double factors = 0;    // left and right factors, F_AB and F_CD
+  double contract = 0;   // traces of the factors
+  double middle = 0;     // F_BC
+  double traces = 0;     // traces with F_BC
+
+  // Calls f and adds its duration to 'total'.
+  template<typename F> static void measure(double &total, F &&f) {
+    const auto start = std::chrono::steady_clock::now();
+    f();
+    total += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  }
+};
+
 // 'Shells' provides first(), last() and shell(N), like Snapshot.
 template<scalar S, typename Shells> class MultiPoint {
  private:
@@ -168,6 +187,7 @@ template<scalar S, typename Shells> class MultiPoint {
    std::vector<Basis> bases;                                    // [shell], of all shells
    std::vector<std::map<OperatorId, TransferOperator<S>>> kept; // [shell]: primitive operators between the kept states before this shell
    std::size_t width;                                           // number of slices
+  mutable MultiPointTimes times;                               // updated outside of the parallel loops
 
    [[nodiscard]] static double bytes(const double elements) { return elements * sizeof(S); }
    [[nodiscard]] Transfer transfer(const OperatorId &name) const { return operators.at(name).transfer(); }
@@ -342,10 +362,13 @@ template<scalar S, typename Shells> class MultiPoint {
        names.insert(name);
        if (side == Side::first) with_rho.insert(name);
      }
-     const auto c = load(n, names, with_rho);
+     Current c;
+     MultiPointTimes::measure(times.load, [&] { c = load(n, names, with_rho); });
      std::vector<SlicedOperator<S>> list(batch.duals.size());
-     parallel_tasks(list.size(), options.threads, [&](const std::size_t i) {
-       list[i] = previous_dual(c, batch.duals[i], later ? &later->at(batch.duals[i]) : nullptr);
+     MultiPointTimes::measure(times.duals, [&] {
+       parallel_tasks(list.size(), options.threads, [&](const std::size_t i) {
+         list[i] = previous_dual(c, batch.duals[i], later ? &later->at(batch.duals[i]) : nullptr);
+       });
      });
      Duals result;
      for (const auto i : range0(list.size())) result.emplace(batch.duals[i], std::move(list[i]));
@@ -546,6 +569,7 @@ template<scalar S, typename Shells> class MultiPoint {
      std::vector<FactorList> left(batch.AB.size()), right(batch.CD.size());
      for (const auto &[I, x1] : basis) {
        if (!x1.active) continue;
+       const auto factors_start = std::chrono::steady_clock::now();
        parallel_tasks(left.size() + right.size(), options.threads, [&, &label = I](const std::size_t i) {
          if (i < left.size()) {
            const auto &pair = batch.AB[i];
@@ -560,7 +584,9 @@ template<scalar S, typename Shells> class MultiPoint {
              if (find(basis, x3)) right[j].emplace_back(x3, right_factors(c, duals, label, x3, pair, c.n ? &F.CD[j] : nullptr, next.CD[j]));
          }
        });
-       parallel_tasks(batch.four.size(), options.threads, [&, &label = I, &sector = x1](const std::size_t i) {
+       times.factors += std::chrono::duration<double>(std::chrono::steady_clock::now() - factors_start).count();
+      const auto contract_start = std::chrono::steady_clock::now();
+      parallel_tasks(batch.four.size(), options.threads, [&, &label = I, &sector = x1](const std::size_t i) {
          auto &t = batch.four[i];
          const auto &L_list = left[t.left], &R_list = right[t.right];
          if (L_list.size() != R_list.size()) throw std::logic_error("mpnrg: the factors have different subspaces.");
@@ -575,6 +601,7 @@ template<scalar S, typename Shells> class MultiPoint {
            contract(L.K2, R.K2, sector.E.data(), x3.E.data() + x3.kept, factor, *t.result);
          }
        });
+       times.contract += std::chrono::duration<double>(std::chrono::steady_clock::now() - contract_start).count();
      }
    }
 
@@ -796,9 +823,11 @@ template<scalar S, typename Shells> class MultiPoint {
            });
        ranges::stable_sort(block_tasks, ranges::greater{}, &BlockTask::work);
        std::vector<MiddleBlock> blocks(block_tasks.size());
-       parallel_tasks(blocks.size(), options.threads, [&](const std::size_t i) {
-         const auto &[p, x2, x3, work] = block_tasks[i];
-         blocks[i] = middle_block(c, batch.BC[p], x2, x3, c.n ? &F.BC[p] : nullptr, next.BC[p].range);
+       MultiPointTimes::measure(times.middle, [&] {
+         parallel_tasks(blocks.size(), options.threads, [&](const std::size_t i) {
+           const auto &[p, x2, x3, work] = block_tasks[i];
+           blocks[i] = middle_block(c, batch.BC[p], x2, x3, c.n ? &F.BC[p] : nullptr, next.BC[p].range);
+         });
        });
        std::map<std::size_t, std::vector<MiddleBlock>> by_pair;
        for (const auto i : range0(blocks.size())) {
@@ -819,10 +848,12 @@ template<scalar S, typename Shells> class MultiPoint {
          for (auto &tuples : by_D | ranges::views::values) tuple_tasks.push_back({m, std::move(tuples)});
        }
        ranges::stable_sort(tuple_tasks, ranges::greater{}, [](const auto &t) { return t.tuples.size(); });
-       parallel_tasks(tuple_tasks.size(), options.threads, [&](const std::size_t i) {
-         const auto &[m, tuples] = tuple_tasks[i];
-         for (const auto p : batch.middles[m].BC)
-           if (const auto it = by_pair.find(p); it != by_pair.end() && !F.BC[p].range.empty()) shell_middle(c, duals, it->second, F.BC[p].range, batch.BC[p], tuples);
+       MultiPointTimes::measure(times.traces, [&] {
+         parallel_tasks(tuple_tasks.size(), options.threads, [&](const std::size_t i) {
+           const auto &[m, tuples] = tuple_tasks[i];
+           for (const auto p : batch.middles[m].BC)
+             if (const auto it = by_pair.find(p); it != by_pair.end() && !F.BC[p].range.empty()) shell_middle(c, duals, it->second, F.BC[p].range, batch.BC[p], tuples);
+         });
        });
      }
    }
@@ -905,10 +936,13 @@ template<scalar S, typename Shells> class MultiPoint {
          names.insert(t.names.begin(), t.names.end());
          firsts.insert(t.names.front());
        }
-     const auto c = load(n, names, firsts);
+     Current c;
+    MultiPointTimes::measure(times.load, [&] { c = load(n, names, firsts); });
      std::vector<const typename decltype(batch.three_by_AB)::value_type *> groups;
      for (const auto &item : batch.three_by_AB) groups.push_back(&item);
-     parallel_tasks(groups.size(), options.threads, [&](const std::size_t i) { shell_three(c, duals, groups[i]->first, groups[i]->second); });
+     MultiPointTimes::measure(times.three, [&] {
+      parallel_tasks(groups.size(), options.threads, [&](const std::size_t i) { shell_three(c, duals, groups[i]->first, groups[i]->second); });
+    });
      if (batch.four.empty()) return;
      Composites next;
      const auto empty = [&](const std::vector<Pair> &pairs, const Side side) {
@@ -1245,7 +1279,7 @@ template<scalar S, typename Shells> class MultiPoint {
        if (names.size() != 3 && names.size() != 4) throw std::logic_error("mpnrg: MultiPoint calculates functions of three and four operators.");
        for (const auto &name : names) check_basis(operators.at(name), shell_dims(seed), &SectorDims::all);
      }
-     prepare();
+     MultiPointTimes::measure(times.primitives, [&] { prepare(); });
    }
 
    // Calls sink(index, entry) for each request, in an arbitrary order. The entries do not contain the energies of the bins.
@@ -1283,6 +1317,10 @@ template<scalar S, typename Shells> class MultiPoint {
          results[i] = std::vector<S>(); // unlike = {}, this releases the memory
        }
      }
+     if (options.verbose)
+       fmt::print("mpnrg: time in s: primitive operators {:.1f}, shells {:.1f}, Y and Z {:.1f}, three operators {:.1f}, F_AB and F_CD {:.1f}, "
+                  "their traces {:.1f}, F_BC {:.1f}, their traces {:.1f}\n",
+                  times.primitives, times.load, times.duals, times.three, times.factors, times.contract, times.middle, times.traces);
    }
 };
 
