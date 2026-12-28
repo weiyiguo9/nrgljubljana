@@ -214,7 +214,7 @@ For one and two operators the run keeps one shell of the snapshot in memory, and
 The log contains the estimated memory and number of floating-point operations before the calculation begins, and then the time for each shell. Start a run
 to see the estimate, and stop it if it is too large. The following measurements are for the 384 functions of four operators of one spin component
 (`nrg-mpvertex --request FILE --operators 4 --spins uudd`), for one $z$ and 42 shells with $\Lambda=2$, $T=10^{-5}$ and real matrices, on an Apple M4 with 10 cores and 24 GB,
-application OpenMP and `taskth=10`, with `QSZ`. The cost with `QS` has not been measured:
+application OpenMP and `taskth=10`, with `QSZ`:
 
 | `keep` | `mpnrg_bins` | Operations | Time | Memory | `psf.h5` |
 | --- | --- | --- | --- | --- | --- |
@@ -232,7 +232,10 @@ Other programs ran at the same time during some of these measurements. The rate 
 and to about a day or more. The time is proportional to the number of shells, and increases by a factor of 3 to 6 if the number of bins is doubled. The memory of
 the results is proportional to the number of functions and to the third power of the number of bins.
 
-To reduce the cost, reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
+The time with `symtype=QS` has not been measured for this model. For the same kept states (2040 in 856 multiplets in the largest shell, `mpnrg_bins=4`),
+`nrg` estimates $1.6\cdot10^{13}$ operations and 2.9 GB with `QS`, and $6.9\cdot10^{13}$ operations and 10 GB with `QSZ`.
+
+To reduce the cost, use `symtype=QS` if there is no magnetic field, and reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
 than 4 per decade can be necessary, and at low temperatures the vertex needs a large `keep`, see the
 [example](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators). Compare the results for two values.
 
