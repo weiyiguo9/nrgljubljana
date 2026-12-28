@@ -57,6 +57,16 @@ inline void dump_blocks(H5Easy::File &file, const std::string &path, const std::
   h5_dump_matrix(file, path, table);
 }
 
+// One matrix, or a group with one matrix for each combination of the 'indices' Keldysh indices, e.g. "121".
+inline void dump_class(H5Easy::File &file, const std::string &path, const ClassTable &table, const std::size_t indices) {
+  if (table.components.empty()) h5_dump_matrix(file, path, table.value);
+  for (std::size_t c = 0; c < table.components.size(); c++) {
+    std::string name;
+    for (std::size_t i = 0; i < indices; i++) name += ((c >> (indices - 1 - i)) & 1) == 0 ? '1' : '2';
+    h5_dump_matrix(file, path + "/" + name, table.components[c]);
+  }
+}
+
 inline void dump_formalism(H5Easy::File &file, const std::string &group, const FormalismResult &result, const bool dense_vertex) {
   h5_dump_vector(file, group + "/fermionic", result.fermionic);
   h5_dump_vector(file, group + "/bosonic", result.bosonic);
@@ -101,15 +111,15 @@ inline void dump_formalism(H5Easy::File &file, const std::string &group, const F
         h5_dump_vector(file, group + "/vertex/nu_prime/" + channel_name(r), scaled(result.nu_prime[static_cast<std::size_t>(r)]));
   for (const auto &[key, tables] : result.k2)
     for (const std::size_t primed : {0, 1})
-      h5_dump_matrix(file,
-                     fmt::format("{}/vertex/{}/{}/{}", group, primed == 1 ? "K2_prime" : "K2", channel_name(key.first),
-                                 configuration_name(spin_configurations[key.second])),
-                     tables[primed].value);
+      dump_class(file,
+                 fmt::format("{}/vertex/{}/{}/{}", group, primed == 1 ? "K2_prime" : "K2", channel_name(key.first),
+                             configuration_name(spin_configurations[key.second])),
+                 tables[primed], 3);
   for (std::size_t w = 0; w < result.core.size(); w++) {
     const VertexSlice slice(result, w);
     for (const auto &[c, table] : result.core[w]) {
       const auto name = fmt::format("{}/{}", w, configuration_name(spin_configurations[c]));
-      h5_dump_matrix(file, group + "/vertex/core/" + name, table.value);
+      dump_class(file, group + "/vertex/core/" + name, table, 4);
       h5_dump_matrix(file, group + "/vertex/condition/" + name, slice.condition(c));
     }
   }
@@ -155,6 +165,8 @@ inline void write_output(const std::filesystem::path &path, const PsfSet &set, c
         h5_dump_scalar(file, "/hartree/" + spin_name(both_spins[s]), H.real());
       }
     if (contents.matsubara && contents.matsubara->rank > 2) h5_dump_scalar(file, "/diagnostics/vertex_condition_G", contents.matsubara->condition_G);
+    if (contents.keldysh && contents.keldysh->rank > 2)
+      h5_dump_scalar(file, "/diagnostics/keldysh_vertex_condition_G", contents.keldysh->condition_G);
     if (contents.matsubara) detail::dump_formalism(file, "/matsubara", *contents.matsubara, contents.dense_vertex);
     if (contents.keldysh) {
       h5_dump_scalar(file, "/diagnostics/fluctuation_dissipation_residual", fluctuation_dissipation_residual(*contents.keldysh, spectra.T()));

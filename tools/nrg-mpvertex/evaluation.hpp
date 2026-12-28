@@ -47,8 +47,11 @@ struct SpinResult {
 
 // Values of a class of the vertex and, for each of them, the sum of the absolute values of all contributions.
 struct ClassTable {
-  ::Eigen::MatrixXcd value;
+  ::Eigen::MatrixXcd value; // on Matsubara frequencies
   ::Eigen::MatrixXd magnitude;
+  // In the Keldysh formalism, instead of 'value': the components of the correlator, with the bits k-1 of the Keldysh indices of its operators
+  // (contact, two legs or four legs) in the position, the first of them highest. 'magnitude' then adds up the norms of these vectors.
+  std::vector<::Eigen::MatrixXcd> components{};
 };
 
 struct FormalismResult {
@@ -66,7 +69,7 @@ struct FormalismResult {
   std::array<std::vector<int>, 3> transfer; // [channel] -> omega_r in lattice units, in increasing order
   std::map<std::pair<Channel, std::size_t>, std::vector<Block>> vertex_k1; // [channel, position in spin_configurations][position in 'transfer']
 
-  // Classes from PSFs of more than two operators, on Matsubara frequencies only, see four_point.hpp
+  // Classes from PSFs of more than two operators, see four_point.hpp and four_point_keldysh.hpp
   int rank = 2; // largest number of operators in the PSFs, the same for all components: 3 with K_2 and K_2', 4 also with the core
   std::array<std::vector<int>, 3> nu_prime;                                // [channel] -> nu'_r in lattice units, in increasing order
   std::map<std::pair<Channel, std::size_t>, std::array<ClassTable, 2>> k2; // K_2^r and K_2'^r, rows nu or nu'_r, columns omega_r
@@ -135,22 +138,45 @@ class VertexSlice {
   [[nodiscard]] Table operator()(const std::size_t configuration, const LegIndices &k) const {
     Table sum = constant(configuration, k);
     add_k1(configuration, k, [&sum](const ::Eigen::Index i, const Complex value) { sum(i) += value; });
-    for_each_class(configuration,
-                   [&sum](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position) { sum(i) += table.value(position); });
+    if (!result_.keldysh) {
+      for_each_class(configuration, [&sum](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position, const K2Correlator *) {
+        sum(i) += table.value(position);
+      });
+      return sum;
+    }
+    for_each_class(configuration, [&sum, &k](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position, const K2Correlator *k2) {
+      if (k2 != nullptr)
+        sum(i) += contact_factor * table.components[k2_component(*k2, k)](position);
+      else
+        sum(i) += table.components[core_component(k)](position);
+    });
     return sum;
   }
 
-  // Sum of the absolute values of all contributions divided by the absolute value of the vertex, on Matsubara frequencies. Contributions are
-  // the bare vertex, K_1^r and, for the other classes, each product of a PSF, evaluated at the frequencies, and the factors of its amputation.
+  // Sum of the absolute values of all contributions divided by the absolute value of the vertex. Contributions are the bare vertex, K_1^r and, for
+  // the other classes, each product of a PSF, evaluated at the frequencies, and the factors of its amputation. In the Keldysh formalism the
+  // absolute value is the norm of the vector of the 16 components, and the sums over the retarded kernels are included in a contribution.
   [[nodiscard]] ::Eigen::MatrixXd condition(const std::size_t configuration) const {
-    const LegIndices k{0, 0, 0, 0};
-    const Table vertex          = (*this)(configuration, k);
-    ::Eigen::MatrixXd magnitude = constant(configuration, k).cwiseAbs();
-    add_k1(configuration, k, [&magnitude](const ::Eigen::Index i, const Complex value) { magnitude(i) += std::abs(value); });
-    for_each_class(configuration, [&magnitude](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position) {
+    ::Eigen::MatrixXd vertex    = ::Eigen::MatrixXd::Zero(transfer_positions_[0].rows(), transfer_positions_[0].cols());
+    ::Eigen::MatrixXd magnitude = vertex, bare = vertex;
+    for (const auto &k : vertex_components(result_.keldysh)) {
+      vertex += (*this)(configuration, k).cwiseAbs2();
+      bare += constant(configuration, k).cwiseAbs2();
+    }
+    vertex    = vertex.cwiseSqrt();
+    magnitude = bare.cwiseSqrt();
+    for (const auto r : all_channels) {
+      const auto it = result_.vertex_k1.find({r, configuration});
+      if (it == result_.vertex_k1.end()) continue;
+      const auto &table = transfer_positions_[static_cast<std::size_t>(r)];
+      // Each element of a block occurs in 4 components, with the factor 1/2, so that the norm is that of the block.
+      for (::Eigen::Index i = 0; i < table.size(); i++) magnitude(i) += it->second[static_cast<std::size_t>(table(i))].norm();
+    }
+    // Similarly for K_2: twice, with the factor 1/sqrt(2)
+    for_each_class(configuration, [&magnitude](const ::Eigen::Index i, const ClassTable &table, const ::Eigen::Index position, const K2Correlator *) {
       magnitude(i) += table.magnitude(position);
     });
-    for (::Eigen::Index i = 0; i < magnitude.size(); i++) magnitude(i) = amplification(magnitude(i), std::abs(vertex(i)));
+    for (::Eigen::Index i = 0; i < magnitude.size(); i++) magnitude(i) = amplification(magnitude(i), vertex(i));
     return magnitude;
   }
 
@@ -189,21 +215,22 @@ class VertexSlice {
     }
   }
 
-  // Calls f(point, table, position in the table) for K_2, K_2' and the core.
+  // Calls f(point, table, position in the table, legs) for K_2, K_2' and the core. The last argument is a null pointer for the core.
   template <typename F> void for_each_class(const std::size_t configuration, F &&f) const {
     for (const auto r : all_channels) {
       const auto it = result_.k2.find({r, configuration});
       if (it == result_.k2.end()) continue;
       const auto &columns = transfer_positions_[static_cast<std::size_t>(r)], &rows = nu_prime_positions_[static_cast<std::size_t>(r)];
       const auto &[k2, k2_prime] = it->second;
+      const auto legs = k2_correlator(r, false), legs_prime = k2_correlator(r, true);
       for (::Eigen::Index i = 0; i < columns.size(); i++) {
-        f(i, k2, i % columns.rows() + k2.value.rows() * columns(i));
-        f(i, k2_prime, rows(i) + k2_prime.value.rows() * columns(i));
+        f(i, k2, i % columns.rows() + k2.magnitude.rows() * columns(i), &legs);
+        f(i, k2_prime, rows(i) + k2_prime.magnitude.rows() * columns(i), &legs_prime);
       }
     }
     if (result_.core.empty()) return;
     const auto &core = result_.core[transfer_].at(configuration);
-    for (::Eigen::Index i = 0; i < core.value.size(); i++) f(i, core, i);
+    for (::Eigen::Index i = 0; i < core.magnitude.size(); i++) f(i, core, i, nullptr);
   }
 
   const FormalismResult &result_;

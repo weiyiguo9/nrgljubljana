@@ -68,6 +68,17 @@ struct Ordering {
   return result;
 }
 
+// Parities of the first 1, ..., l-1 operators of an ordering of a correlator: true if they change the fermion parity.
+[[nodiscard]] inline std::vector<bool> partial_parities(const Correlator &correlator, const std::vector<std::size_t> &positions) {
+  std::vector<bool> odd;
+  bool sum = false;
+  for (std::size_t i = 0; i + 1 < positions.size(); i++) {
+    sum = sum != correlator[positions[i]].odd;
+    odd.push_back(sum);
+  }
+  return odd;
+}
+
 [[nodiscard]] inline std::string spin_name(const Spin spin) { return spin == Spin::up ? "up" : "down"; }
 
 // Two-point correlators of the self-energy for one spin, Eqs. (98): G[d,d^dag], F_L = G[q,d^dag], F_R = G[d,q^dag], I = G[q,q^dag].

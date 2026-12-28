@@ -1,4 +1,5 @@
-// four_point.hpp - the vertex classes K_2, K_2' and the core on Matsubara frequencies, from PSFs of three and four operators
+// four_point.hpp - the vertex classes K_2, K_2' and the core on Matsubara frequencies, from PSFs of three and four operators. The part that does
+// not depend on the formalism is also the basis of four_point_keldysh.hpp.
 //
 // Lihm et al., arXiv:2310.12098, Eqs. (118), (131), (132) and (139). In each class every external leg i is amputated by the combination
 //   (correlator with q_i) - Sigma_i (correlator with d_i),
@@ -30,82 +31,16 @@
 
 namespace NRG::Mpvertex {
 
-  class FourPointClasses {
+  // The classes to calculate, the PSFs that they need, and the bookkeeping of the PSFs that have been added.
+  class FourPointTargets {
     public:
-    // The mesh and the spin components are those of 'result', to which finish() adds the classes. All arguments must exist until then.
-    FourPointClasses(const PsfSet &set, const Spectra &spectra, FormalismResult &result, const int rank)
-       : set_(set), spectra_(spectra), result_(result), rank_(rank), estimates_(spectra.estimates()) {
-      if (result.keldysh) throw std::invalid_argument("PSFs with more than two operators are evaluated on Matsubara frequencies only.");
-      if (!result.has_vertex()) throw std::invalid_argument("There are no frequencies for the vertex.");
-      if (rank < 3 || rank > largest_rank) throw std::invalid_argument("K_2 and the core need PSFs of three and four operators.");
-      require_psfs(set, required_psfs(rank, result.components));
-      for (const auto r : all_channels) result.nu_prime[static_cast<std::size_t>(r)] = nu_prime_frequencies(r, result.mesh);
-      for (const auto c : result.components) {
-        for (const auto r : all_channels)
-          for (const bool primed : {false, true}) add_k2(c, r, primed);
-        if (rank >= 4)
-          for (std::size_t w = 0; w < result.mesh.transfer.size(); w++) add_core(c, w);
-      }
-      evaluate_two_point_functions();
-    }
+    // The PSFs of more than two operators that add() expects for each z.
+    [[nodiscard]] bool needs(const OperatorNames &names) const { return uses_.contains(names); }
 
     // The largest condition number of G at the frequencies of the legs. The self-energies in the amputation are divided by G.
     [[nodiscard]] double condition_G() const { return condition_G_; }
 
-    // The PSFs of more than two operators that add() expects for each z.
-    [[nodiscard]] bool needs(const OperatorNames &names) const { return uses_.contains(names); }
-
-    void add(const double z, const PsfEntry &entry) {
-      const auto twist = std::find_if(set_.twists.begin(), set_.twists.end(), [z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
-      const auto use   = uses_.find(entry.operators);
-      if (twist == set_.twists.end() || use == uses_.end()) throw std::invalid_argument("This PSF is not needed.");
-      const auto t = static_cast<std::size_t>(twist - set_.twists.begin());
-      if (entry.connected)
-        throw std::runtime_error(
-           fmt::format("The PSF of ({}) is marked as connected; the disconnected part of PSFs with more than two operators "
-                       "must not be subtracted.",
-                       fmt::join(entry.operators, " ")));
-      if (!added_.insert({t, entry.operators}).second)
-        throw std::invalid_argument(fmt::format("The PSF of ({}) is used twice.", fmt::join(entry.operators, " ")));
-      if (entry.peaks() == 0) return;
-      // Different correlators, e.g. with exchanged legs, need the same PSF at the same frequencies.
-      std::vector<PartialSums> sums;
-      for (const auto &u : use->second)
-        for (const auto &frequencies : targets_[u.target].frequencies) sums.push_back(partial_sums(u.ordering, frequencies));
-      std::sort(sums.begin(), sums.end());
-      sums.erase(std::unique(sums.begin(), sums.end()), sums.end());
-      const auto values   = matsubara_terms(entry, sums, spectra_.T(), spectra_.options().jobs);
-      const auto estimate = estimates_ == 1 ? 0 : t;
-      const double weight = 1.0 / static_cast<double>(set_.twists.size());
-      for (const auto &[target_index, composite, ordering] : use->second) {
-        auto &target = targets_[target_index];
-        for (std::size_t p = 0; p < target.values.size(); p++) {
-          const auto position = std::lower_bound(sums.begin(), sums.end(), partial_sums(ordering, target.frequencies[p])) - sums.begin();
-          target.add(p, weight * ordering.sign * amputation(target, p, composite, estimate) * values[static_cast<std::size_t>(position)]);
-        }
-      }
-    }
-
-    // Subtracts the disconnected parts and stores the classes in the result.
-    void finish() {
-      for (const auto &item : uses_)
-        for (std::size_t t = 0; t < set_.twists.size(); t++)
-          if (!added_.contains({t, item.first}))
-            throw std::runtime_error(fmt::format("The PSF of ({}) for z={} has not been evaluated.", fmt::join(item.first, " "), set_.twists[t].z));
-      subtract_disconnected();
-      result_.rank = rank_;
-      if (rank_ >= 4) result_.core.resize(result_.mesh.transfer.size());
-      for (const auto &target : targets_) {
-        ClassTable table{::Eigen::Map<const ::Eigen::MatrixXcd>(target.values.data(), target.rows, target.columns),
-                         ::Eigen::Map<const ::Eigen::MatrixXd>(target.magnitudes.data(), target.rows, target.columns)};
-        if (target.is_core())
-          result_.core[target.transfer][target.configuration] = std::move(table);
-        else
-          result_.k2[{target.channel, target.configuration}][target.primed ? 1 : 0] = std::move(table);
-      }
-    }
-
-    private:
+    protected:
     // K_2^r, K_2'^r, or the core at one transfer frequency, for one spin configuration.
     struct Target {
       std::size_t configuration;
@@ -118,15 +53,14 @@ namespace NRG::Mpvertex {
 
       ::Eigen::Index rows = 0, columns = 0;          // of the tables below, in the order of Eigen
       std::vector<std::array<int, 4>> frequencies{}; // of the operators of the correlator: contact and two legs, or four legs
-      std::vector<Complex> values{};
-      std::vector<double> magnitudes{}; // sums of the absolute values of the terms
+      std::vector<std::vector<Complex>> values{};    // [Keldysh component or 0][point]
+      std::vector<double> magnitudes{};              // sums of the absolute values of the terms
 
       [[nodiscard]] bool is_core() const { return legs.size() == 4; }
       // Frequency of the i-th amputated leg.
       [[nodiscard]] int leg_frequency(const std::size_t point, const std::size_t i) const { return frequencies[point][is_core() ? i : i + 1]; }
-      void add(const std::size_t point, const Complex term) {
-        values[point] += term;
-        magnitudes[point] += std::abs(term);
+      [[nodiscard]] ::Eigen::MatrixXcd table(const std::size_t component) const {
+        return ::Eigen::Map<const ::Eigen::MatrixXcd>(values[component].data(), rows, columns);
       }
     };
 
@@ -134,7 +68,72 @@ namespace NRG::Mpvertex {
       std::size_t target;
       unsigned composite;
       Ordering ordering;
+      std::vector<bool> odd; // parities of the first 1, 2, ... operators of the ordering
     };
+
+    // The mesh and the spin components are those of 'result', to which finish() adds the classes. All arguments must exist until then.
+    FourPointTargets(const PsfSet &set, const Spectra &spectra, FormalismResult &result, const int rank)
+       : set_(set), spectra_(spectra), result_(result), rank_(rank), estimates_(spectra.estimates()) {
+      if (!result.has_vertex()) throw std::invalid_argument("There are no frequencies for the vertex.");
+      if (rank < 3 || rank > largest_rank) throw std::invalid_argument("K_2 and the core need PSFs of three and four operators.");
+      require_psfs(set, required_psfs(rank, result.components));
+      for (const auto r : all_channels) result.nu_prime[static_cast<std::size_t>(r)] = nu_prime_frequencies(r, result.mesh);
+      for (const auto c : result.components) {
+        for (const auto r : all_channels)
+          for (const bool primed : {false, true}) add_k2(c, r, primed);
+        if (rank >= 4)
+          for (std::size_t w = 0; w < result.mesh.transfer.size(); w++) add_core(c, w);
+      }
+    }
+
+    // Registers a PSF and returns the position of its z. Each PSF is used once.
+    std::size_t begin_psf(const double z, const PsfEntry &entry) {
+      const auto twist = std::find_if(set_.twists.begin(), set_.twists.end(), [z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
+      if (twist == set_.twists.end() || !needs(entry.operators)) throw std::invalid_argument("This PSF is not needed.");
+      const auto t = static_cast<std::size_t>(twist - set_.twists.begin());
+      if (entry.connected)
+        throw std::runtime_error(
+           fmt::format("The PSF of ({}) is marked as connected; the disconnected part of PSFs with more than two operators "
+                       "must not be subtracted.",
+                       fmt::join(entry.operators, " ")));
+      if (!added_.insert({t, entry.operators}).second)
+        throw std::invalid_argument(fmt::format("The PSF of ({}) is used twice.", fmt::join(entry.operators, " ")));
+      return t;
+    }
+
+    // The partial sums of the frequencies of an ordering at all points of the targets, sorted and without repetitions. Different correlators, e.g.
+    // with exchanged legs, need the same PSF at the same frequencies.
+    [[nodiscard]] std::vector<PartialSums> all_partial_sums(const std::vector<Use> &uses) const {
+      std::vector<PartialSums> sums;
+      for (const auto &u : uses)
+        for (const auto &frequencies : targets_[u.target].frequencies) sums.push_back(partial_sums(u.ordering, frequencies));
+      std::sort(sums.begin(), sums.end());
+      sums.erase(std::unique(sums.begin(), sums.end()), sums.end());
+      return sums;
+    }
+
+    // Weight of each z in the average, and the self-energy for its amputation
+    [[nodiscard]] double twist_weight() const { return 1.0 / static_cast<double>(set_.twists.size()); }
+    [[nodiscard]] std::size_t estimate_of(const std::size_t twist) const { return estimates_ == 1 ? 0 : twist; }
+
+    void require_all_psfs() const {
+      for (const auto &item : uses_)
+        for (std::size_t t = 0; t < set_.twists.size(); t++)
+          if (!added_.contains({t, item.first}))
+            throw std::runtime_error(fmt::format("The PSF of ({}) for z={} has not been evaluated.", fmt::join(item.first, " "), set_.twists[t].z));
+    }
+
+    // Stores the classes in the result. make_table(target) returns the ClassTable of a target.
+    template <typename F> void store(F &&make_table) {
+      result_.rank = rank_;
+      if (rank_ >= 4) result_.core.resize(result_.mesh.transfer.size());
+      for (const auto &target : targets_) {
+        if (target.is_core())
+          result_.core[target.transfer][target.configuration] = make_table(target);
+        else
+          result_.k2[{target.channel, target.configuration}][target.primed ? 1 : 0] = make_table(target);
+      }
+    }
 
     [[nodiscard]] static PartialSums partial_sums(const Ordering &ordering, const std::array<int, 4> &frequencies) {
       PartialSums n{};
@@ -143,6 +142,28 @@ namespace NRG::Mpvertex {
       return n;
     }
 
+    // Frequency that the self-energy and the Green function of a leg have.
+    [[nodiscard]] static int particle_frequency(const std::size_t leg, const int n) { return leg % 2 == 0 ? n : -n; }
+
+    // The arguments of the self-energies of all legs, in increasing order
+    [[nodiscard]] std::set<int> particle_frequencies() const {
+      std::set<int> numbers;
+      for (const auto &target : targets_)
+        for (std::size_t p = 0; p < target.frequencies.size(); p++)
+          for (std::size_t i = 0; i < target.legs.size(); i++) numbers.insert(particle_frequency(target.legs[i], target.leg_frequency(p, i)));
+      return numbers;
+    }
+
+    const PsfSet &set_;
+    const Spectra &spectra_;
+    FormalismResult &result_;
+    int rank_;
+    std::size_t estimates_; // 1, or the number of z for Merge::per_z
+    double condition_G_ = 1.0;
+    std::vector<Target> targets_;
+    std::map<OperatorNames, std::vector<Use>> uses_;
+
+    private:
     // Adds a target for the frequencies in the rows and columns, and the orderings of its correlators.
     template <typename F, typename G>
     void add_target(Target target, const std::vector<int> &rows, const std::vector<int> &columns, F &&frequencies, G &&correlator) {
@@ -150,13 +171,17 @@ namespace NRG::Mpvertex {
       target.columns = static_cast<::Eigen::Index>(columns.size());
       for (const int column : columns)
         for (const int row : rows) target.frequencies.push_back(frequencies(row, column));
-      target.values.assign(target.frequencies.size(), 0.0);
+      const std::size_t components = !result_.keldysh ? 1 : target.is_core() ? 16 : 8;
+      target.values.assign(components, std::vector<Complex>(target.frequencies.size()));
       target.magnitudes.assign(target.frequencies.size(), 0.0);
-      for (unsigned composite = 0; composite < 1u << target.legs.size(); composite++)
-        for (auto &ordering : orderings(correlator(composite))) {
+      for (unsigned composite = 0; composite < 1u << target.legs.size(); composite++) {
+        const Correlator operators = correlator(composite);
+        for (auto &ordering : orderings(operators)) {
           const auto names = ordering.operators;
-          uses_[names].push_back({targets_.size(), composite, std::move(ordering)});
+          auto odd         = partial_parities(operators, ordering.positions);
+          uses_[names].push_back({targets_.size(), composite, std::move(ordering), std::move(odd)});
         }
+      }
       targets_.push_back(std::move(target));
     }
 
@@ -185,14 +210,51 @@ namespace NRG::Mpvertex {
          [&spins = spin_configurations[configuration]](const unsigned composite) { return core_operators(spins, composite); });
     }
 
-    // Frequency that the self-energy and the Green function of a leg have.
-    [[nodiscard]] static int particle_frequency(const std::size_t leg, const int n) { return leg % 2 == 0 ? n : -n; }
+    std::set<std::pair<std::size_t, OperatorNames>> added_; // position of z, operators
+  };
+
+  class FourPointClasses : public FourPointTargets {
+    public:
+    FourPointClasses(const PsfSet &set, const Spectra &spectra, FormalismResult &result, const int rank)
+       : FourPointTargets(set, spectra, result, rank) {
+      if (result.keldysh) throw std::invalid_argument("The Keldysh formalism needs KeldyshClasses.");
+      evaluate_two_point_functions();
+    }
+
+    void add(const double z, const PsfEntry &entry) {
+      const auto t = begin_psf(z, entry);
+      if (entry.peaks() == 0) return;
+      const auto &uses  = uses_.at(entry.operators);
+      const auto sums   = all_partial_sums(uses);
+      const auto values = matsubara_terms(entry, sums, spectra_.T(), spectra_.options().jobs);
+      for (const auto &use : uses) {
+        auto &target = targets_[use.target];
+        for (std::size_t p = 0; p < target.frequencies.size(); p++) {
+          const auto position = std::lower_bound(sums.begin(), sums.end(), partial_sums(use.ordering, target.frequencies[p])) - sums.begin();
+          add_term(target, p,
+                   twist_weight() * use.ordering.sign * amputation(target, p, use.composite, estimate_of(t))
+                      * values[static_cast<std::size_t>(position)]);
+        }
+      }
+    }
+
+    // Subtracts the disconnected parts and stores the classes in the result.
+    void finish() {
+      require_all_psfs();
+      subtract_disconnected();
+      store([](const Target &target) {
+        return ClassTable{target.table(0), ::Eigen::Map<const ::Eigen::MatrixXd>(target.magnitudes.data(), target.rows, target.columns), {}};
+      });
+    }
+
+    private:
+    static void add_term(Target &target, const std::size_t point, const Complex term) {
+      target.values[0][point] += term;
+      target.magnitudes[point] += std::abs(term);
+    }
 
     void evaluate_two_point_functions() {
-      std::set<int> numbers;
-      for (const auto &target : targets_)
-        for (std::size_t p = 0; p < target.frequencies.size(); p++)
-          for (std::size_t i = 0; i < target.legs.size(); i++) numbers.insert(particle_frequency(target.legs[i], target.leg_frequency(p, i)));
+      const auto numbers = particle_frequencies();
       const auto value = [this](const TwoPointSpectrum &spectrum, const int n) { return evaluate_at(spectrum, Complex(0.0, n * result_.mesh.unit)); };
       for (std::size_t s = 0; s < both_spins.size(); s++) {
         for (const int n : numbers)
@@ -250,36 +312,27 @@ namespace NRG::Mpvertex {
       const double beta = 1.0 / spectra_.T(), weight = 1.0 / static_cast<double>(set_.twists.size());
       for (auto &target : targets_) {
         const auto &spins = spin_configurations[target.configuration];
-        for (std::size_t p = 0; p < target.values.size(); p++) {
+        for (std::size_t p = 0; p < target.frequencies.size(); p++) {
           const auto &n = target.frequencies[p];
           for (std::size_t t = 0; t < set_.twists.size(); t++) {
             if (target.is_core()) {
               if (n[0] + n[1] == 0 && spins[0] == spins[1])
-                target.add(p, weight * beta * amputated_pair(0, 1, spins[0], n[0], t) * amputated_pair(2, 3, spins[2], n[2], t));
+                add_term(target, p, weight * beta * amputated_pair(0, 1, spins[0], n[0], t) * amputated_pair(2, 3, spins[2], n[2], t));
               if (n[0] + n[3] == 0 && spins[0] == spins[3])
-                target.add(p, -weight * beta * amputated_pair(0, 3, spins[0], n[0], t) * amputated_pair(2, 1, spins[2], n[2], t));
+                add_term(target, p, -weight * beta * amputated_pair(0, 3, spins[0], n[0], t) * amputated_pair(2, 1, spins[2], n[2], t));
             } else if (n[0] == 0) {
               const auto contact = contact_id(vertex_leg(spins, target.contact[0]), vertex_leg(spins, target.contact[1]));
               if (!has_expectation_value(contact)) continue;
               const bool ordered = target.legs[0] % 2 == 0; // the operator d precedes d^dag
               const auto a = target.legs[ordered ? 0 : 1], c = target.legs[ordered ? 1 : 0];
               const auto disconnected = set_.twists[t].expectation_value(contact) * amputated_pair(a, c, spins[a], n[ordered ? 1 : 2], t);
-              target.add(p, (ordered ? 1.0 : -1.0) * target.sign * weight * beta * disconnected);
+              add_term(target, p, (ordered ? 1.0 : -1.0) * target.sign * weight * beta * disconnected);
             }
           }
         }
       }
     }
 
-    const PsfSet &set_;
-    const Spectra &spectra_;
-    FormalismResult &result_;
-    int rank_;
-    std::size_t estimates_; // 1, or the number of z for Merge::per_z
-    double condition_G_ = 1.0;
-    std::vector<Target> targets_;
-    std::map<OperatorNames, std::vector<Use>> uses_;
-    std::set<std::pair<std::size_t, OperatorNames>> added_;                           // position of z, operators
     std::array<std::map<int, std::vector<std::array<Complex, 2>>>, 2> self_energies_; // [spin][frequency][estimate] -> Sigma_L, Sigma_R
     std::array<std::map<int, std::vector<std::array<Complex, 4>>>, 2> pairs_;         // [spin][frequency][z] -> G, F_L, F_R, I
   };

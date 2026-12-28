@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -90,6 +91,15 @@ using LegIndices = std::array<int, 4>;
   const auto contact_index = [&k](const std::array<std::size_t, 2> &pair) { return (k[pair[0]] + k[pair[1]]) % 2; }; // even sum: k_ij = 1
   return 0.5 * k1(contact_index(pairs[0]), contact_index(pairs[1]));
 }
+
+// Positions of the Keldysh components of the correlators in K_2 (contact and two legs) and in the core. The tensor P, Eq. (72), connects the
+// indices of the two legs in the contact with that of the contact: it is contact_factor if their sum is odd and 0 otherwise.
+inline constexpr double contact_factor = 1.0 / std::numbers::sqrt2;
+[[nodiscard]] inline std::size_t k2_component(const K2Correlator &k2, const LegIndices &k) {
+  const int contact = (k[k2.contact[0]] + k[k2.contact[1]]) % 2; // of the indices from 0; even: k_ij = 1
+  return static_cast<std::size_t>(4 * contact + 2 * k[k2.legs[0]] + k[k2.legs[1]]);
+}
+[[nodiscard]] inline std::size_t core_component(const LegIndices &k) { return static_cast<std::size_t>(8 * k[0] + 4 * k[1] + 2 * k[2] + k[3]); }
 
 // Eq. (101): nonzero for an odd sum of the Keldysh indices k = 1, 2, i.e. for an odd number of indices k = 2 (of the four).
 [[nodiscard]] inline double bare_vertex_component(const SpinConfiguration &spins, const double U, const bool keldysh, const LegIndices &k) {

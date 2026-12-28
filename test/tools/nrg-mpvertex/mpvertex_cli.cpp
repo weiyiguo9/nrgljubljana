@@ -208,13 +208,51 @@ TEST_F(Program, SelectedComponents) {
   EXPECT_FALSE(file.exist("/matsubara/K1/p/down,down,up,up"));
 }
 
+// The Keldysh classes at nu = 0.06, nu' = -0.03 and omega = 0.06 in the channel t add up to the dense vertex, for each component.
+void check_keldysh_classes(const H5Easy::File &file, const std::string &spins, const double U, const bool with_core) {
+  const std::string group = "/keldysh/vertex/";
+  const auto position     = [&](const std::string &name, const int n) {
+    const auto values = H5Easy::load<std::vector<double>>(file, group + name);
+    const auto it     = std::find_if(values.begin(), values.end(), [n](const double y) { return std::abs(n * 0.03 - y) < 1e-10; });
+    EXPECT_NE(it, values.end()) << name << ' ' << n;
+    return static_cast<Eigen::Index>(it - values.begin());
+  };
+  const std::array<int, 4> legs{2, -4, 1, 1};
+  const auto row = position("nu", 2), column = position("nu_prime/t", -1), w = position("omega", 2);
+  EXPECT_GE(H5Easy::load<std::vector<double>>(file, "/diagnostics/keldysh_vertex_condition_G").at(0), 1.0);
+  double size = 0.0;
+  for (int component = 0; component < 16; component++) {
+    const std::array<int, 4> k{1 + ((component >> 3) & 1), 1 + ((component >> 2) & 1), 1 + ((component >> 1) & 1), 1 + (component & 1)};
+    const auto text   = [](const auto... index) { return (std::to_string(index) + ...); };
+    const auto name   = text(k[0], k[1], k[2], k[3]);
+    const auto common = [&k](const std::size_t a, const std::size_t b) { return (k[a] + k[b]) % 2 == 0 ? 1 : 2; };
+    Complex sum       = (k[0] + k[1] + k[2] + k[3]) % 2 == 1 ? 0.5 * U : 0.0;
+    for (const std::string r : {"t", "p", "a"}) {
+      const std::array<std::size_t, 4> p = r == "t" ? std::array<std::size_t, 4>{0, 1, 2, 3} : r == "p" ? std::array<std::size_t, 4>{0, 2, 1, 3} : std::array<std::size_t, 4>{0, 3, 1, 2};
+      const auto transfer = position("transfer/" + r, -(legs[p[0]] + legs[p[1]])), nu_prime = position("nu_prime/" + r, r == "t" ? -legs[3] : -legs[1]);
+      const int first = common(p[0], p[1]), second = common(p[2], p[3]);
+      sum += 0.5 * load(file, group + "K1/" + r + "/" + spins)(transfer, 2 * (first - 1) + second - 1);
+      sum += std::sqrt(0.5) * load(file, group + "K2/" + r + "/" + spins + "/" + text(second, k[p[0]], k[p[1]]))(row, transfer);
+      sum += std::sqrt(0.5) * load(file, group + "K2_prime/" + r + "/" + spins + "/" + text(first, k[p[2]], k[p[3]]))(nu_prime, transfer);
+    }
+    if (with_core) sum += load(file, group + "core/" + std::to_string(w) + "/" + spins + "/" + name)(row, column);
+    const auto value = load(file, group + std::to_string(w) + "/" + spins + "/" + name)(row, column);
+    size             = std::max(size, std::abs(value));
+    EXPECT_LT(std::abs(value - sum), 1e-12 * (1.0 + std::abs(value))) << name;
+  }
+  EXPECT_GT(size, 0.1);
+  EXPECT_EQ(file.exist(group + "core"), with_core);
+  if (with_core) EXPECT_GE(load(file, group + "core/0/" + spins + "/1222").rows(), 5);
+}
+
 // PSFs of up to three and four operators for two z and a few frequencies. The classes in the file add up to the vertex.
 TEST_F(Program, LargerPsfs) {
   const auto small = SmallSiam::generic_model(0.4, 0.05, true, 1);
   auto small_2     = small;
   small_2.h[0](1, 1) += 0.1;
   const std::string spins   = "up,up,down,down",
-                    options = " --spins uudd --merge per-z --matsubara 2 --matsubara-nu=-1,0 --matsubara-nu-prime 0,2 --matsubara-transfer 0,1 ";
+                    options = " --spins uudd --merge per-z --matsubara 2 --matsubara-nu=-1,0 --matsubara-nu-prime 0,2 --matsubara-transfer 0,1 "
+                              "--points-per-decade 2 --keldysh-vertex 2 --keldysh-spacing 0.03 --keldysh-transfer=-1,2 --gamma 4 ";
   Complex value             = 0.0; // of the vertex
   for (const int operators : {3, 4}) {
     ASSERT_EQ(run("--request mpvertex_large.request --spins uudd --operators " + std::to_string(operators)), 0) << contents("mpvertex.err");
@@ -232,10 +270,10 @@ TEST_F(Program, LargerPsfs) {
     const std::string classes = operators == 3 ? "bare + K1 + K2 + K2_prime" : "bare + K1 + K2 + K2_prime + core";
     EXPECT_NE(contents("mpvertex.out").find("Matsubara vertex: " + classes + " for the spins " + spins), std::string::npos)
        << contents("mpvertex.out");
-    EXPECT_NE(contents("mpvertex.out").find("Keldysh vertex: bare + K1 for the spins " + spins), std::string::npos) << contents("mpvertex.out");
+    EXPECT_NE(contents("mpvertex.out").find("Keldysh vertex: " + classes + " for the spins " + spins), std::string::npos) << contents("mpvertex.out");
     const H5Easy::File file("mpvertex.h5", H5Easy::File::ReadOnly);
     EXPECT_EQ(file.getDataSet("/matsubara/vertex/classes").read<std::vector<std::string>>().size(), operators == 3 ? 4u : 5u);
-    EXPECT_EQ(file.getDataSet("/keldysh/vertex/classes").read<std::vector<std::string>>().size(), 2u);
+    EXPECT_EQ(file.getDataSet("/keldysh/vertex/classes").read<std::vector<std::string>>().size(), operators == 3 ? 4u : 5u);
     EXPECT_FALSE(file.exist("/matsubara/vertex/K2/t/up,down,down,up"));
     EXPECT_EQ(file.exist("/matsubara/vertex/core"), operators == 4);
     EXPECT_GE(H5Easy::load<std::vector<double>>(file, "/diagnostics/vertex_condition_G").at(0), 1.0);
@@ -259,6 +297,7 @@ TEST_F(Program, LargerPsfs) {
     if (operators == 4) sum += load(file, "/matsubara/vertex/core/1/" + spins)(1, 1);
     value = load(file, "/matsubara/vertex/1/" + spins)(1, 1);
     EXPECT_LT(std::abs(value - sum), 1e-13);
+    check_keldysh_classes(file, spins, 0.4, operators == 4);
   }
   // per-z averages the vertices.
   Complex expected = 0.0;

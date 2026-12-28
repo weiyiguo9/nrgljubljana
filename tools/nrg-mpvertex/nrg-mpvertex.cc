@@ -28,6 +28,7 @@
 #include "../common/diagnostics.hpp"
 #include "../common/parallel.hpp"
 #include "four_point.hpp"
+#include "four_point_keldysh.hpp"
 #include "output.hpp"
 
 namespace {
@@ -39,8 +40,7 @@ constexpr const char *usage = R"(Usage: nrg-mpvertex [options] FILE...
 
 Merges PSF files written by nrg with mpnrg=psf, for one or several z, and writes correlators, self-energies and the classes of
 the four-point vertex to an HDF5 file. PSFs of two operators give the vertex up to the order U^2 (the bare vertex and K_1),
-those of three operators K_2 and K_2', and those of four operators the core and thus the complete vertex. K_2, K_2' and the
-core are calculated for Matsubara frequencies only.
+those of three operators K_2 and K_2', and those of four operators the core and thus the complete vertex.
 
  --request FILE           write the list of the required PSFs and exit
  --operators N            use PSFs of up to N = 2, 3 or 4 operators (with --request 2, otherwise the largest number in the files)
@@ -294,10 +294,10 @@ PsfSource source_of(const PsfSet &set, const int rank, const Components &compone
   };
 }
 
-void report_condition_of_vertex(const FormalismResult &result) {
+void report_condition_of_vertex(const FormalismResult &result, const std::string &label) {
   constexpr double limit = 1e3; // as above
   if (!(result.condition_G <= limit))
-    std::cerr << fmt::format("nrg-mpvertex: warning: Matsubara: G is ill-conditioned at the frequency of a leg of the vertex, {:.3g}\n",
+    std::cerr << fmt::format("nrg-mpvertex: warning: {}: G is ill-conditioned at the frequency of a leg of the vertex, {:.3g}\n", label,
                              result.condition_G);
   std::size_t bad = 0, all = 0;
   double worst = 0.0;
@@ -313,7 +313,7 @@ void report_condition_of_vertex(const FormalismResult &result) {
     }
   }
   if (bad > 0)
-    std::cerr << fmt::format("nrg-mpvertex: warning: Matsubara: the vertex is ill-conditioned at {} of {} points, up to {:.3g}\n", bad, all, worst);
+    std::cerr << fmt::format("nrg-mpvertex: warning: {}: the vertex is ill-conditioned at {} of {} points, up to {:.3g}\n", label, bad, all, worst);
 }
 
 void run(Arguments a) {
@@ -382,13 +382,17 @@ void run(Arguments a) {
     report_condition(*contents.matsubara, "Matsubara");
     if (a.operators > 2 && contents.matsubara->has_vertex()) {
       add_four_point_classes(*contents.matsubara, set, spectra, source_of(set, a.operators, a.options.components), a.operators);
-      report_condition_of_vertex(*contents.matsubara);
+      report_condition_of_vertex(*contents.matsubara, "Matsubara");
     }
   }
   if (a.keldysh) {
     const auto mesh  = a.mesh_file.empty() ? logarithmic_mesh(a.omega_min, a.omega_max, a.per_decade) : read_mesh(a.mesh_file);
     contents.keldysh = evaluate_keldysh(spectra, mesh, a.broadening, a.keldysh_vertex, a.spacing, a.keldysh_transfer, a.channel);
     report_condition(*contents.keldysh, "Keldysh");
+    if (a.operators > 2 && contents.keldysh->has_vertex()) {
+      add_four_point_classes(*contents.keldysh, set, spectra, source_of(set, a.operators, a.options.components), a.operators, a.broadening);
+      report_condition_of_vertex(*contents.keldysh, "Keldysh");
+    }
   }
   write_output(a.output, set, spectra, contents);
   std::cout << fmt::format("nrg-mpvertex: {} value{} of z, sum rules fulfilled to {:.3g}, output in {}\n", set.twists.size(),
