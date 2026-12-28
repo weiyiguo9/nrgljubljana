@@ -218,7 +218,8 @@ than 4 per decade can be necessary, and at low temperatures the vertex needs a l
   Apple processors, it is small.
 - `mpnrg_memory` limits the estimated memory. Functions that do not fit together are calculated in several passes over the snapshot, which repeats
   some work. The run stops with a message if a single function does not fit. The estimate does not contain the program itself and the fragmentation of the
-  memory: up to 0.6 GB more was used in the measurements.
+  memory: up to 0.6 GB more was used in the measurements. The default, 70% of the memory of the computer, does not know the limit of a batch system:
+  set `mpnrg_memory` below the memory of the job there.
 
 ## Files
 
