@@ -350,16 +350,21 @@ this distance is smaller than $T$. For a small Anderson model at the energies 0.
 If the two grid points nearly cancel, the error is proportional to $1/T$. A finer grid does not exclude this.
 
 Truncation is a further source of errors. At low temperatures the vertex is a small difference of large terms, and the program reports large condition numbers. An example is the
-symmetric Anderson model with $U=0.2$, $\Gamma=0.02$, $\Lambda=2$ and $T=10^{-5}$, far below the Kondo temperature, with one value of $z$. In the Kondo regime
+symmetric Anderson model with $U=0.2$, $\Gamma=0.02$, $\Lambda=2$ and $T=10^{-5}$, far below the Kondo temperature. In the Kondo regime
 $Z\thinspace\Gamma_{\uparrow\uparrow\downarrow\downarrow}/(\pi\Gamma)$ at the lowest frequencies should be close to 1 (the Wilson ratio minus 1), with $Z$ from $\Sigma_S$ at $\nu=\pi T$:
 
-| `keep` | `mpnrg_bins` | $\Gamma_{\uparrow\uparrow\downarrow\downarrow}$ at $\nu=\nu'=\pi T$, $\omega=0$ | $Z$ | $Z\Gamma_{\uparrow\uparrow\downarrow\downarrow}/(\pi\Gamma)$ |
-| --- | --- | --- | --- | --- |
-| 300 | 4 | 1.42 | 0.061 | 1.39 |
-| 300 | 8 | 1.62 | 0.066 | 1.71 |
-| 1000 | 4 | 0.98 | 0.059 | 0.92 |
+| `keep` | `mpnrg_bins` | $z$ | $\Gamma_{\uparrow\uparrow\downarrow\downarrow}$ at $\nu=\nu'=\pi T$, $\omega=0$ | $Z$ | $Z\Gamma_{\uparrow\uparrow\downarrow\downarrow}/(\pi\Gamma)$ |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 4 | 0.5 | 3.50 | 0.056 | 3.13 |
+| 100 | 4 | 1 | 2.58 | 0.056 | 2.28 |
+| 300 | 4 | 0.5 | 1.42 | 0.061 | 1.39 |
+| 300 | 4 | 1 | 1.12 | 0.061 | 1.09 |
+| 300 | 4 | 0.5 and 1 | 1.27 | 0.061 | 1.24 |
+| 300 | 8 | 0.5 | 1.62 | 0.066 | 1.71 |
+| 1000 | 4 | 0.5 | 0.98 | 0.059 | 0.92 |
 
-The core alone is about 13, and it changes by only about 15% between these calculations. Check the convergence in `keep`, `mpnrg_bins` and the number of $z$ for the vertex itself, not for its classes.
+The results for the two values of $z$ differ by about 30%. The core alone is about 13, and it changes by only about 15% between the calculations with 300 and 1000 states. Check the convergence in
+`keep`, `mpnrg_bins` and the number of $z$ for the vertex itself, not for its classes.
 
 ## Broadening
 
