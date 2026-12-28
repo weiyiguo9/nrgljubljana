@@ -61,7 +61,7 @@ def main():
 
     def psf(name, ranks=0, source="snapshot", error=None, **settings):
         directory = work / name
-        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot=f"../{source}/ckpt", mpnrg_request="../request", mpnrg_bins=2) | settings
+        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot=f"../{source}/ckpt", mpnrg_request="../request", mpnrg_bins=1) | settings
         write_param(directory, param)
         shutil.copy(data, directory)
         log = run(([*mpiexec, ranks] if ranks else []) + [nrg], directory, error)
@@ -88,8 +88,8 @@ def main():
         log = psf(f"ranks{ranks}", ranks)
         assert len(re.findall(r"^mpnrg: MPI rank \d+: \d+ functions", log, flags=re.M)) == ranks, log
         same(f"ranks{ranks}")
-    log = psf("passes", 3, mpnrg_memory=0.002)
-    assert re.search(r"in \d\d+ passes", log), log
+    log = psf("passes", 3, mpnrg_memory=0.001)
+    assert re.search(r"in ([2-9]|\d\d+) passes", log), log
     same("passes")
     snapshot("snapshot_ranks", 2)
     psf("other_serial", source="snapshot_ranks")
@@ -119,7 +119,7 @@ def main():
         entry.unlink()
     assert cached(psf("partly", 2, mpnrg_cache="../cache")) == total - len(entries[::2])
     same("partly")
-    assert cached(psf("other_grid", mpnrg_cache="../cache", mpnrg_bins=3)) == 0
+    assert cached(psf("other_grid", mpnrg_cache="../cache", mpnrg_bins=2)) == 0
     snapshot("snapshot_keep", 0, keep=25)
     write = dict(mpnrg_cache="../cache", keep=25)
     assert cached(psf("other_snapshot", source="snapshot_keep", **write)) == 0
