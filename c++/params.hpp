@@ -416,7 +416,9 @@ class Params {
   param<double> mpnrg_emin{"mpnrg_emin", "Lowest nonzero grid point for partial spectral functions (0: T/20)", "0", all}; // N
   param<double> mpnrg_emax{"mpnrg_emax", "Upper end of the grid for partial spectral functions (0: highest transition energy)", "0", all}; // N
   // Partial spectral functions of three and four operators are calculated in several passes if they need more memory (mpnrg/multi_point.hpp).
-  param<double> mpnrg_memory{"mpnrg_memory", "Memory limit for partial spectral functions in GB (0: 70% of the installed memory)", "0", all}; // N
+  param<double> mpnrg_memory{"mpnrg_memory", "Memory limit for partial spectral functions in GB per MPI rank (0: 70% of the installed memory)", "0", all}; // N
+  // Finished functions of three and four operators are kept in this directory and used again (mpnrg/psf_store.hpp).
+  param<std::string> mpnrg_cache{"mpnrg_cache", "Directory with partial spectral functions of earlier runs", "", all}; // N
   param<bool> mpnrg_poles{"mpnrg_poles", "Write the exact poles of partial spectral functions instead of bins", "false", all}; // N
 
   // Estimate of the truncation error of the shell thermodynamics, written to td_truncation.dat.
@@ -909,7 +911,7 @@ class Params {
       throw std::invalid_argument("mpnrg_snapshot requires mpnrg=psf.");
     if (!mpnrg_psf_run())
       for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_memory,
-                                                                          &mpnrg_poles, &mpnrg_verify})
+                                                                          &mpnrg_poles, &mpnrg_verify, &mpnrg_cache})
         if (setting->is_supplied()) throw std::invalid_argument(fmt::format("{} requires mpnrg=psf.", setting->getkeyword()));
     if (!mpnrg_run()) return;
     const auto reject = [this](const bool unsupported, const std::string_view setting) {
@@ -930,7 +932,7 @@ class Params {
         throw std::invalid_argument(fmt::format("{}={} must be positive, or 0 for the default.", limit->getkeyword(), limit->value()));
     if (mpnrg_emin > 0.0 && mpnrg_emax > 0.0 && mpnrg_emax < mpnrg_emin)
       throw std::invalid_argument(fmt::format("mpnrg_emax={} must not be below mpnrg_emin={}.", mpnrg_emax.value(), mpnrg_emin.value()));
-    for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_bins, &mpnrg_emin, &mpnrg_emax})
+    for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_cache})
       if (mpnrg_poles && setting->is_supplied())
         throw std::invalid_argument(fmt::format("mpnrg_poles=true does not use a grid: remove {}.", setting->getkeyword()));
   }

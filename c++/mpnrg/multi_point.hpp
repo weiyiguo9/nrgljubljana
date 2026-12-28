@@ -189,6 +189,39 @@ template<scalar S, typename Shells> class MultiPoint {
    std::size_t width;                                           // number of slices
   mutable MultiPointTimes times;                               // updated outside of the parallel loops
 
+   // The order in which run() passes the requests on: first those that vanish, then the others by size, operators and channel. Results that
+   // are stored and passed on later must follow it, because sums of several functions depend on the order of the terms at rounding.
+ public:
+   [[nodiscard]] static std::vector<std::size_t> sink_order(const OperatorSet<S> &operators, const std::vector<CoupledTuple> &requests) {
+     std::vector<std::size_t> order, others;
+     for (const auto k : range0(requests.size())) {
+       const auto &[names, channel] = requests[k];
+       std::vector<Transfer> transfers;
+       bool vanishes = false;
+       for (const auto &name : names) {
+         transfers.push_back(operators.at(name).transfer());
+         vanishes = vanishes || operators.at(name).empty();
+       }
+       const auto channels = operators.at(names.front()).algebra().channels(transfers);
+       (vanishes || ranges::find(channels, channel) == channels.end() ? order : others).push_back(k);
+     }
+     ranges::sort(others, {}, [&requests](const std::size_t k) { return std::tuple(requests[k].names.size(), requests[k].names, requests[k].channel); });
+     order.insert(order.end(), others.begin(), others.end());
+     return order;
+   }
+
+ private:
+   // Similar requests together, so that they share composites when they are divided
+   void sort_requests(std::vector<std::size_t> &indices) const {
+     ranges::sort(indices, {}, [this](const std::size_t k) { return std::tuple(requests[k].names.size(), requests[k].names, requests[k].channel); });
+   }
+   [[nodiscard]] std::vector<std::size_t> sorted_requests() const {
+     std::vector<std::size_t> indices(requests.size());
+     std::iota(indices.begin(), indices.end(), std::size_t{0});
+     sort_requests(indices);
+     return indices;
+   }
+
    [[nodiscard]] static double bytes(const double elements) { return elements * sizeof(S); }
    [[nodiscard]] Transfer transfer(const OperatorId &name) const { return operators.at(name).transfer(); }
    [[nodiscard]] static const Sector *find(const Basis &basis, const Invar &I) {
@@ -1282,10 +1315,94 @@ template<scalar S, typename Shells> class MultiPoint {
      MultiPointTimes::measure(times.primitives, [&] { prepare(); });
    }
 
+   // Distributes the requests over 'parts' MPI ranks. The time is dominated by the traces of the single functions, but the composites F_AB,
+   // F_BC, F_CD, Y_A and Z_D are calculated by each rank which needs them, so that functions that share them belong together. The costs
+   // are rough relative values from a profile of a small calculation (in units of the traces of one PSF of four operators); they decide only
+   // about the balance, not about the results. The parts are filled one after the other, each with the functions that add the fewest new
+   // composites. The result depends only on the requests, so that all ranks find the same one.
+   [[nodiscard]] std::vector<std::vector<std::size_t>> partition(const std::size_t parts) const {
+     constexpr double four = 0.4, three = 0.15, side_pair = 0.33, middle_pair = 0.28, dual = 0.5, middle_traces = 0.6;
+     // Composites are identified by their kind, operators and channel.
+     std::map<std::tuple<int, OperatorTuple, Transfer>, std::size_t> ids;
+     std::vector<double> shared; // cost of each composite
+     struct Item {
+       std::size_t request;
+       double own;
+       std::vector<std::size_t> needs;
+     };
+     std::vector<Item> items;
+     for (const auto k : sorted_requests()) {
+       const auto &[names, channel] = requests[k];
+       Item item{k, names.size() == 4 ? four : three, {}};
+       const auto need = [&](const int kind, OperatorTuple operators_of_composite, const Transfer &t, const double cost) {
+         const auto [it, inserted] = ids.try_emplace({kind, std::move(operators_of_composite), t}, shared.size());
+         if (inserted) shared.push_back(cost);
+         item.needs.push_back(it->second);
+       };
+       need(0, {names.front()}, {}, dual);
+       need(1, {names.back()}, {}, dual);
+       if (names.size() == 4) {
+         need(2, {names[0], names[1]}, channel, side_pair);
+         need(3, {names[2], names[3]}, channel, side_pair);
+         need(4, {names[1], names[2]}, {}, middle_pair);
+         need(5, names, {}, middle_traces); // done once for all channels
+       }
+       items.push_back(std::move(item));
+     }
+     std::vector<std::vector<std::size_t>> result(parts);
+     std::vector<bool> assigned(items.size());
+     std::size_t left = items.size();
+     for (std::size_t part = 0; part < parts && left; part++) {
+       double remaining = 0;
+       std::vector<bool> counted(shared.size());
+       for (const auto i : range0(items.size())) {
+         if (assigned[i]) continue;
+         remaining += items[i].own;
+         for (const auto id : items[i].needs)
+           if (!counted[id]) {
+             counted[id] = true;
+             remaining += shared[id];
+           }
+       }
+       const double target = remaining / double(parts - part);
+       std::vector<bool> present(shared.size());
+       double load = 0;
+       while (left) {
+         std::size_t best = items.size();
+         double best_new = 0;
+         for (const auto i : range0(items.size())) {
+           if (assigned[i]) continue;
+           double cost = 0;
+           for (const auto id : items[i].needs)
+             if (!present[id]) cost += shared[id];
+           if (best == items.size() || cost < best_new) {
+             best = i;
+             best_new = cost;
+           }
+         }
+         const double added = items[best].own + best_new;
+         if (part + 1 < parts && !result[part].empty() && load + 0.5 * added > target) break;
+         assigned[best] = true;
+         left--;
+         load += added;
+         for (const auto id : items[best].needs) present[id] = true;
+         result[part].push_back(items[best].request);
+       }
+     }
+     return result;
+   }
+
    // Calls sink(index, entry) for each request, in an arbitrary order. The entries do not contain the energies of the bins.
    void run(const std::function<void(std::size_t, PsfEntry)> &sink) const {
+     std::vector<std::size_t> all(requests.size());
+     std::iota(all.begin(), all.end(), std::size_t{0});
+     run(all, sink);
+   }
+
+   // The same for the requests listed in 'wanted'. The numbers of a function do not depend on the other requests of the run.
+   void run(const std::vector<std::size_t> &wanted, const std::function<void(std::size_t, PsfEntry)> &sink) const {
      std::vector<std::size_t> indices;
-     for (const auto k : range0(requests.size())) {
+     for (const auto k : wanted) {
        const auto &[names, channel] = requests[k];
        const bool vanishes = ranges::any_of(names, [this](const auto &name) { return operators.at(name).empty(); });
        std::vector<S> none;
@@ -1295,7 +1412,7 @@ template<scalar S, typename Shells> class MultiPoint {
          indices.push_back(k);
      }
      if (indices.empty()) return;
-     ranges::sort(indices, {}, [this](const std::size_t k) { return std::tuple(requests[k].names.size(), requests[k].names, requests[k].channel); }); // similar ones together
+     sort_requests(indices);
      Plan plan;
      add_batches(plan, indices);
      if (options.verbose) {

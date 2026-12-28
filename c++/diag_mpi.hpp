@@ -31,7 +31,7 @@
 
 namespace NRG {
 
-enum TAG : int { TAG_EXIT = 1, TAG_DIAG, TAG_SYNC, TAG_INVAR, TAG_MATRIX, TAG_MATRIX_PART, TAG_MATRIX_SIZE, TAG_VEC };
+enum TAG : int { TAG_EXIT = 1, TAG_DIAG, TAG_SYNC, TAG_INVAR, TAG_MATRIX, TAG_MATRIX_PART, TAG_MATRIX_SIZE, TAG_VEC, TAG_PSF };
 
 // A matrix is sent as its contiguous row-major storage, in messages of at most max_message_bytes (MPI counts are int,
 // and some implementations limit a message to 2 GB): pairs (offset, count) of elements.

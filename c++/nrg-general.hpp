@@ -313,6 +313,7 @@ public:
     auto diag_seed = std::move(input.diag);
     auto coef_seed = std::move(input.coef);
 
+    const int nodes = eng->nodes(); // MPI ranks, before select_diag_engine() replaces the engine
     validate_diagonalisation_routine<S>(P.diag);
     validate_cuda_diagonalisation_request(P.diag);
     validate_cuda_multiplication_request(P.mult);
@@ -321,7 +322,7 @@ public:
     select_diag_engine();
 
     if (P.mpnrg_psf_run())
-      mpnrg::run_psf(P, *Sym, diag_seed, operators_seed); // reads the snapshot instead of the NRG and DM-NRG sweeps
+      mpnrg::run_psf(P, *Sym, diag_seed, operators_seed, nodes); // reads the snapshot instead of the NRG and DM-NRG sweeps
     else
       run_sweeps(operators_seed, coef_seed, diag_seed);
 

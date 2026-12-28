@@ -208,6 +208,14 @@ add_test(NAME mpnrg_three_stages COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/mpnrg/check_three_stages.py $<TARGET_FILE:nrg> $<TARGET_FILE:nrginit++> $<TARGET_FILE:nrg-mpvertex>
   ${CMAKE_CURRENT_BINARY_DIR}/mpnrg_three_stages)
 set_tests_properties(mpnrg_three_stages PROPERTIES TIMEOUT 300 LABELS mpnrg ENVIRONMENT "${TEST_BUILD_ENV}")
+# MPI ranks and mpnrg_cache give the results of a serial run. h5diff comes with HDF5.
+find_program(H5DIFF_EXECUTABLE h5diff)
+if(H5DIFF_EXECUTABLE)
+  add_test(NAME mpnrg_ranks_cache COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/mpnrg/check_ranks_cache.py $<TARGET_FILE:nrg> $<TARGET_FILE:nrginit++> $<TARGET_FILE:nrg-mpvertex>
+    ${CMAKE_CURRENT_BINARY_DIR}/mpnrg_ranks_cache ${H5DIFF_EXECUTABLE} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_PREFLAGS} ${MPIEXEC_NUMPROC_FLAG})
+  set_tests_properties(mpnrg_ranks_cache PROPERTIES TIMEOUT 600 LABELS mpnrg PROCESSORS 3 ENVIRONMENT "${TEST_BUILD_ENV}")
+endif()
 
 add_subdirectory(c++)
 add_subdirectory(nrginit++)

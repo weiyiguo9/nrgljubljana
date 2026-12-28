@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""MPI ranks and mpnrg_cache in mpnrg=psf runs (docs/docs/mpnrg.md, docs/docs/parallelism.md).
+
+    check_ranks_cache.py NRG NRGINIT NRG_MPVERTEX WORK_DIRECTORY H5DIFF MPIEXEC [ARGUMENTS ...] NUMPROC_FLAG
+
+A short truncated QSZ SIAM chain with PSFs of up to four operators.
+
+1. psf.h5 of runs with 2 and 3 ranks, with a tight memory limit and with a cache has the same numbers, bit for bit, as that of a serial run
+   without a cache. The same holds for a snapshot written with 2 ranks.
+2. The cache is used by later runs. Entries that are damaged, or that are under the name of another function, are reported and calculated
+   again. Entries of another snapshot or grid are not used.
+3. A failure ends a run with several ranks with the message, and without psf.h5.
+"""
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+PARAM = dict(symtype="QSZ", model="SIAM", variant="MAGFIELDEPS", Ninit=0, Nmax=7, Lambda=3, band="flat", discretization="Z", tri="old",
+             keepenergy=-1, keep=30, T=0.05, ops="A_d")
+EXTRA = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
+
+
+def write_param(directory, param):
+    directory.mkdir(parents=True)
+    text = "[param]\n" + "".join(f"{k}={v}\n" for k, v in param.items())
+    (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in EXTRA.items()))
+
+
+def run(command, directory, error=None):
+    result = subprocess.run([str(c) for c in command], cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            timeout=200)
+    (directory / "log").write_text(result.stdout)
+    if error is None:
+        assert result.returncode == 0, f"{directory}:\n{result.stdout[-3000:]}"
+    else:
+        assert result.returncode != 0 and error in result.stdout, f"{directory}: expected [{error}]\n{result.stdout[-3000:]}"
+        assert not (directory / "DONE").exists() and not (directory / "psf.h5").exists(), directory
+    return result.stdout
+
+
+def main():
+    nrg, nrginit, mpvertex, work = (Path(s).resolve() for s in sys.argv[1:5])
+    h5diff, mpiexec = sys.argv[5], sys.argv[6:]
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    write_param(work / "init", PARAM)
+    run([nrginit], work / "init")
+    data = work / "init" / "data"
+    run([mpvertex, "--request", "request", "--operators", "4", "--spins", "uudd"], work)
+    requests = [line for line in (work / "request").read_text().splitlines() if line.split("#")[0].strip()]
+    large = sum(len(line.split("#")[0].split()) > 2 for line in requests)
+
+    def snapshot(name, ranks, **settings):
+        directory = work / name
+        write_param(directory, dict(PARAM, mpnrg="snapshot", resume="true", **settings))
+        shutil.copy(data, directory)
+        run(([*mpiexec, ranks] if ranks else []) + [nrg, "--checkpoint-dir", "ckpt"], directory)
+
+    def psf(name, ranks=0, source="snapshot", error=None, **settings):
+        directory = work / name
+        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot=f"../{source}/ckpt", mpnrg_request="../request", mpnrg_bins=2) | settings
+        write_param(directory, param)
+        shutil.copy(data, directory)
+        log = run(([*mpiexec, ranks] if ranks else []) + [nrg], directory, error)
+        assert not (directory / "psf.h5.parts").exists() or error, directory
+        return log
+
+    def same(name, reference="serial"):
+        for group in ("/psf", "/grid", "/operators", "/meta"):
+            result = subprocess.run([h5diff, work / reference / "psf.h5", work / name / "psf.h5", group, group], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            assert result.returncode == 0 and not result.stdout.strip(), f"{name} differs from {reference} in {group}:\n{result.stdout[:2000]}"
+
+    def cached(log):
+        found = re.search(r"^mpnrg: (\d+) of (\d+) functions of three and four operators are in ", log, flags=re.M)
+        assert found, log
+        return int(found[1])
+
+    snapshot("snapshot", 0)
+    total = re.search(r"^mpnrg: (\d+) functions of three and four operators in ", psf("serial"), flags=re.M)
+    assert total and int(total[1]) <= large
+    total = int(total[1])
+
+    for ranks in (2, 3):
+        log = psf(f"ranks{ranks}", ranks)
+        assert len(re.findall(r"^mpnrg: MPI rank \d+: \d+ functions", log, flags=re.M)) == ranks, log
+        same(f"ranks{ranks}")
+    log = psf("passes", 3, mpnrg_memory=0.002)
+    assert re.search(r"in \d\d+ passes", log), log
+    same("passes")
+    snapshot("snapshot_ranks", 2)
+    psf("other_serial", source="snapshot_ranks")
+    psf("other_ranks", 2, source="snapshot_ranks")
+    same("other_ranks", "other_serial")
+
+    cache = work / "cache"
+    for name, ranks, expected in (("fill", 0, 0), ("hit", 0, total), ("hit_ranks", 3, total)):
+        assert cached(psf(name, ranks, mpnrg_cache="../cache")) == expected, name
+        same(name)
+    entries = sorted(cache.glob("*.psf"))
+    assert len(entries) == total and not list(cache.glob("*.tmp-*"))
+    # One entry damaged, one truncated, one with the contents of another function
+    contents = bytearray(entries[0].read_bytes())
+    contents[-20] ^= 1
+    entries[0].write_bytes(contents)
+    entries[1].write_bytes(entries[1].read_bytes()[:-8])
+    shutil.copy(entries[3], entries[2])
+    log = psf("damaged", 2, mpnrg_cache="../cache")
+    assert cached(log) == total - 3, log
+    for message in ("its checksum is wrong", "it is truncated or damaged", "it belongs to another calculation"):
+        assert message in log, log
+    same("damaged")
+    assert cached(psf("repaired", mpnrg_cache="../cache")) == total
+    # Some functions calculated before, the rest now
+    for entry in entries[::2]:
+        entry.unlink()
+    assert cached(psf("partly", 2, mpnrg_cache="../cache")) == total - len(entries[::2])
+    same("partly")
+    assert cached(psf("other_grid", mpnrg_cache="../cache", mpnrg_bins=3)) == 0
+    snapshot("snapshot_keep", 0, keep=25)
+    write = dict(mpnrg_cache="../cache", keep=25)
+    assert cached(psf("other_snapshot", source="snapshot_keep", **write)) == 0
+
+    psf("too_little_memory", 3, mpnrg_memory=1e-6, error="GB of memory")
+    psf("no_snapshot", 2, source="nowhere", error="is not a complete snapshot")
+    print("mpnrg ranks and cache: OK")
+
+
+if __name__ == "__main__":
+    main()

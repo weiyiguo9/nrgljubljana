@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <fmt/format.h>
@@ -28,11 +30,15 @@
 #include "../flow.hpp" // NRG_PROJECT_VERSION
 #include "../operators.hpp"
 #include "../params.hpp"
+#include "../read-input.hpp"
+#include "../diag_mpi.hpp" // TAG_PSF
 #include "../tasks.hpp"
 #include "functions.hpp"
 #include "grid.hpp"
 #include "multi_point.hpp"
 #include "psf_file.hpp"
+#include "psf_ranks.hpp"
+#include "psf_store.hpp"
 #include "registry.hpp"
 #include "replay.hpp"
 #include "request.hpp"
@@ -202,11 +208,21 @@ void calculate_two_point(const Shells &snapshot, const DiagInfo<S> &diag_seed, c
   }
 }
 
-// PSFs of three and four operators. Calls sink(k, entry) for each of the selected functions, in an arbitrary order.
+// Where the functions of three and four operators are calculated and kept
+struct PsfExecution {
+  Ranks ranks;                   // a single process by default
+  const PsfStore *cache = nullptr; // mpnrg_cache: finished functions of this and of earlier runs
+  const PsfStore *spool = nullptr; // without a cache, needed by several ranks to pass their results to rank 0
+  std::string context;           // psf_context(): part of the keys of the entries
+};
+
+// PSFs of three and four operators. Calls sink(k, entry) for each of the selected functions, in an arbitrary order; with several MPI ranks,
+// on rank 0 only, after the calculation. 'root_work' is called once on rank 0 during the calculation of the other ranks.
 template<scalar S, typename Shells>
 void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed, const OperatorSet<S> &operators,
                            const std::vector<CanonicalRequests::Function> &functions, const std::vector<std::size_t> &selected, const Symmetry<S> &Sym,
-                           const std::optional<LogGrid> &grid, const double zero_tol, const std::size_t threads, const double memory, const EntrySink &sink) {
+                           const std::optional<LogGrid> &grid, const double zero_tol, const std::size_t threads, const double memory, const EntrySink &sink,
+                           const PsfExecution &exec = {}, const std::function<void()> &root_work = {}) {
   OperatorSet<S> factors;
   std::vector<CoupledTuple> tuples;
   for (const auto k : selected) {
@@ -217,17 +233,85 @@ void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed,
     }
   }
   const EntrySink selected_sink = [&](const std::size_t i, PsfEntry e) { sink(selected[i], std::move(e)); };
-  if (grid)
-    MultiPoint<S, Shells>(snapshot, diag_seed, factors, tuples, Sym, SliceGrid(*grid, zero_tol), {.threads = threads, .memory = memory}).run(selected_sink);
-  else
-    exact_multi_point<S>(snapshot, diag_seed, factors, tuples, Sym, memory, selected_sink);
+  const auto &ranks = exec.ranks;
+  if (!grid) { // chains without truncation are short: one rank
+    ranks.collective([&] {
+      if (ranks.root() && root_work) root_work();
+    });
+    if (ranks.root()) exact_multi_point<S>(snapshot, diag_seed, factors, tuples, Sym, memory, selected_sink);
+    return;
+  }
+  const PsfStore *store = exec.cache ? exec.cache : (ranks.parallel() ? exec.spool : nullptr);
+  const auto key = [&](const std::size_t i) {
+    auto text = exec.context + "function";
+    for (const auto &name : tuples[i].names) text += " " + name;
+    return text + fmt::format(" channel {} {}\n", tuples[i].channel.charge, tuples[i].channel.spin);
+  };
+  const auto load = [&](const PsfStore &from, const std::size_t i) {
+    auto e = from.load(key(i));
+    if (e) e->operators = tuples[i].names;
+    return e;
+  };
+
+  // The functions that are not in the cache, as positions in 'tuples'. Rank 0 decides, so that all ranks agree.
+  std::vector<std::size_t> missing;
+  ranks.collective([&] {
+    if (!ranks.root()) return;
+    for (const auto i : range0(tuples.size()))
+      if (!exec.cache || !load(*exec.cache, i)) missing.push_back(i);
+    if (exec.cache)
+      fmt::print("mpnrg: {} of {} functions of three and four operators are in {}\n", tuples.size() - missing.size(), tuples.size(),
+                 exec.cache->directory().string());
+  });
+  ranks.broadcast(missing);
+
+  const auto start = std::chrono::steady_clock::now();
+  std::size_t own = 0;
+  double seconds = 0; // of this rank, without the wait for the others
+  ranks.collective([&] {
+    if (ranks.root() && root_work) root_work();
+    if (missing.empty()) return;
+    std::vector<CoupledTuple> wanted;
+    for (const auto i : missing) wanted.push_back(tuples[i]);
+    const MultiPoint<S, Shells> engine(snapshot, diag_seed, factors, wanted, Sym, SliceGrid(*grid, zero_tol),
+                                            {.threads = threads, .memory = memory, .verbose = ranks.root()});
+    const EntrySink computed = [&](const std::size_t j, PsfEntry e) {
+      const auto i = missing[j];
+      if (store)
+        store->save(key(i), e);
+      else
+        selected_sink(i, std::move(e));
+    };
+    if (ranks.parallel()) {
+      const auto part = engine.partition(static_cast<std::size_t>(ranks.size()))[static_cast<std::size_t>(ranks.rank())];
+      own = part.size();
+      engine.run(part, computed);
+    } else
+      engine.run(computed);
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  });
+  if (ranks.parallel()) {
+    const auto times = ranks.gather(seconds);
+    const auto numbers = ranks.gather(own);
+    if (!ranks.root()) return;
+    for (const auto r : range0(times.size())) fmt::print("mpnrg: MPI rank {}: {} functions of three and four operators, {:.1f} s\n", r, numbers[r], times[r]);
+  }
+  if (!store) return; // passed on above
+  // In the order of a serial run without a store: sums of several functions depend on the order of their terms at rounding.
+  for (const auto i : MultiPoint<S, Shells>::sink_order(factors, tuples)) {
+    auto e = load(*store, i);
+    if (!e)
+      throw std::runtime_error(fmt::format("mpnrg: a result is missing in {}: all MPI ranks must see the same file system",
+                                           store->directory().string()));
+    selected_sink(i, std::move(*e));
+  }
 }
 
-// Calls sink(r, entry) for each request r, first for those of one and two operators.
+// Calls sink(r, entry) for each request r, first for those of one and two operators. With several MPI ranks, on rank 0 only.
 template<scalar S, typename Shells>
 void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const AndersonOperators<S> &anderson,
                     const std::vector<OperatorTuple> &requests, const Symmetry<S> &Sym, const std::optional<LogGrid> &grid, const double zero_tol,
-                    const std::size_t threads, const double memory, const EntrySink &sink) {
+                    const std::size_t threads, const double memory, const EntrySink &sink, const PsfExecution &exec = {}) {
   std::map<OperatorId, Transfer> transfers;
   for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
   const CanonicalRequests canonical(requests, anderson.forms, transfers, anderson.canonical.begin()->second.algebra());
@@ -267,10 +351,26 @@ void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const 
         sink(r, std::move(term));
     }
   };
-  if (!small.empty() || large.empty())
-    calculate_two_point(snapshot, diag_seed, anderson.canonical, functions, small, Sym, grid, zero_tol, threads, all_requests);
-  if (!large.empty())
-    calculate_multi_point(snapshot, diag_seed, anderson.canonical, functions, large, Sym, grid, zero_tol, threads, memory, all_requests);
+  // Functions of one and two operators are cheap: rank 0 calculates them. With several ranks they are kept until the ranks have finished,
+  // so that an error on rank 0 cannot leave the others waiting.
+  std::vector<std::pair<std::size_t, PsfEntry>> kept;
+  const auto two_point = [&] {
+    if (!small.empty() || large.empty())
+      calculate_two_point(snapshot, diag_seed, anderson.canonical, functions, small, Sym, grid, zero_tol, threads,
+                          exec.ranks.parallel() ? EntrySink([&kept](const std::size_t k, PsfEntry e) { kept.emplace_back(k, std::move(e)); })
+                                                : all_requests);
+  };
+  if (large.empty()) {
+    exec.ranks.collective([&] {
+      if (exec.ranks.root()) two_point();
+    });
+  } else {
+    if (!exec.ranks.parallel()) two_point();
+    calculate_multi_point(snapshot, diag_seed, anderson.canonical, functions, large, Sym, grid, zero_tol, threads, memory, all_requests, exec,
+                          exec.ranks.parallel() ? std::function<void()>(two_point) : std::function<void()>{});
+  }
+  if (!exec.ranks.root()) return;
+  for (auto &[k, e] : kept) all_requests(k, std::move(e));
   for (const auto r : range0(requests.size())) {
     if (!canonical.terms[r].empty()) continue;
     PsfEntry zero;
@@ -380,10 +480,11 @@ template<scalar S> class PsfOutput {
                     {"zero_tol", zero_tol},
                     {"max_transition", snapshot.max_transition()},
                     {"GS_energy", snapshot.manifest().GS_energy}};
-     // Files that contain parts of one calculation must agree in the label of the snapshot, made from the hashes of param and data.
+     // Files that contain parts of one calculation must agree in the label of the snapshot, made from the parameters of the model and the
+     // truncation and from the hashes of data and chain.
      psf.strings = {{"solver_symtype", P.symtype.value()},
                     {"data_fingerprint", fmt::format("{:016x}", snapshot.manifest().data_fingerprint)},
-                    {"snapshot", fmt::format("{:016x}{:016x}", snapshot.manifest().param_fingerprint, snapshot.manifest().checkpoint_data_fingerprint)}};
+                    {"snapshot", hex_hash(snapshot.manifest().describe_calculation())}};
      return psf;
    }
 
@@ -443,52 +544,168 @@ template<scalar S> class PsfOutput {
    }
 };
 
-// Limit for the matrices in memory, in bytes
-[[nodiscard]] inline double memory_limit(const Params &P) {
+// Limit for the matrices of one MPI rank, in bytes. The default is shared between the ranks on one computer.
+[[nodiscard]] inline double memory_limit(const Params &P, const int ranks_per_node = 1) {
   if (P.mpnrg_memory > 0.0) return P.mpnrg_memory * 1e9;
   const auto pages = sysconf(_SC_PHYS_PAGES), page_size = sysconf(_SC_PAGESIZE);
   if (pages <= 0 || page_size <= 0) throw std::runtime_error("mpnrg: the size of the memory is unknown. Set mpnrg_memory.");
-  return 0.7 * double(pages) * double(page_size);
+  return 0.7 * double(pages) * double(page_size) / ranks_per_node;
 }
 
-// Called instead of the NRG sweeps. diag_seed, operators_seed: eigenvalues and operators from data.
+// Identifies the program that calculates: a hash of the file that contains this code, i.e. of the library or the executable. Any new build
+// with a change of the code changes it, so that entries of mpnrg_cache from another version are not used.
+[[nodiscard]] inline std::string psf_code_identity() {
+  Dl_info info{};
+  if (!dladdr(reinterpret_cast<const void *>(&psf_code_identity), &info) || !info.dli_fname)
+    throw std::runtime_error("mpnrg: the file of the program cannot be identified, which mpnrg_cache requires");
+  return fmt::format("{} {:016x}", NRG_PROJECT_VERSION, checkpoint_file_fingerprint(info.dli_fname));
+}
+
+// Everything on which the numbers of a partial spectral function depend, apart from its operators
 template<scalar S>
-void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_seed, const Operators<S> &operators_seed) {
-  // Errors in the request and in the model are reported before the snapshot is read.
-  const auto requests = read_requests(P.mpnrg_request);
-  const std::filesystem::path output(P.mpnrg_output.value());
-  if (output.has_parent_path() && !std::filesystem::is_directory(output.parent_path()))
-    throw std::invalid_argument(fmt::format("The directory of mpnrg_output={} does not exist.", output.string()));
-  const auto anderson = make_anderson_operators(operators_seed, diag_seed, std::nullopt, seed_tolerance, algebra_of(P.symtype.value()));
-  fmt::print("mpnrg: {} with U={:.15g} (determined from data), residuals {:.1e}, anticommutators {:.1e}\n", AndersonOperators<S>::interaction,
-             anderson.U, anderson.interaction_residual, anderson.car_residual);
+[[nodiscard]] std::string psf_context(const Snapshot<S> &snapshot, const Params &P, const LogGrid &grid, const double zero_tol, const std::string &code) {
+  return fmt::format("code {}\nsymtype {}\ngrid {} {:a} {} {:a}\n{}", code, P.symtype.value(), grid.n_dec(), grid.eps_min(), grid.M(), zero_tol,
+                     snapshot.manifest().describe_contents());
+}
 
-  const Snapshot<S> snapshot(P.mpnrg_snapshot, diag_seed, P, Sym);
-  if (P.mpnrg_verify) {
-    snapshot.verify();
-    fmt::print("mpnrg: snapshot verified\n");
-  }
-
+// The mpnrg=psf run on each of the ranks. diag_seed, operators_seed: eigenvalues and operators from data.
+template<scalar S>
+void run_psf_on_ranks(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_seed, const Operators<S> &operators_seed, const Ranks &ranks) {
+  const int per_node = ranks.per_node();
+  std::vector<OperatorTuple> requests;
+  std::optional<AndersonOperators<S>> anderson;
+  std::optional<Snapshot<S>> snapshot;
   std::optional<LogGrid> grid;
-  const double eps_min = P.mpnrg_emin > 0.0 ? P.mpnrg_emin.value() : P.T / 20.0;
-  // For four operators, one of the energies is a sum of two grid points, each at most one step above the largest transition energy. The
-  // other grid points do not depend on eps_max.
-  const bool sums = ranges::any_of(requests, [](const auto &names) { return names.size() > 3; });
-  const double default_max = snapshot.max_transition() * (sums ? 2.0 * std::pow(10.0, 1.0 / P.mpnrg_bins) : 1.0);
-  const double eps_max = P.mpnrg_emax > 0.0 ? P.mpnrg_emax.value() : std::max(default_max, eps_min);
-  const double zero_tol = relative_zero_tol * eps_min;
-  if (P.mpnrg_poles) {
-    fmt::print("mpnrg: exact poles\n");
+  std::optional<PsfStore> cache, spool;
+  std::optional<PsfOutput<S>> psfs;
+  PsfExecution exec{ranks, nullptr, nullptr, {}};
+  double eps_max = 0, zero_tol = 0, memory = 0;
+  std::string inputs; // must be the same on all ranks
+  ranks.collective([&] {
+    // Errors in the request and in the model are reported before the snapshot is read.
+    requests = read_requests(P.mpnrg_request);
+    const std::filesystem::path output(P.mpnrg_output.value());
+    if (output.has_parent_path() && !std::filesystem::is_directory(output.parent_path()))
+      throw std::invalid_argument(fmt::format("The directory of mpnrg_output={} does not exist.", output.string()));
+    anderson.emplace(make_anderson_operators(operators_seed, diag_seed, std::nullopt, seed_tolerance, algebra_of(P.symtype.value())));
+    fmt::print("mpnrg: {} with U={:.15g} (determined from data), residuals {:.1e}, anticommutators {:.1e}\n", AndersonOperators<S>::interaction,
+               anderson->U, anderson->interaction_residual, anderson->car_residual);
+    snapshot.emplace(P.mpnrg_snapshot, diag_seed, P, Sym);
+    if (P.mpnrg_verify && ranks.root()) {
+      snapshot->verify();
+      fmt::print("mpnrg: snapshot verified\n");
+    }
+    memory = memory_limit(P, per_node);
+    if (ranks.parallel()) fmt::print("mpnrg: {} MPI ranks, {} on this computer, {:.3g} GB of memory for each\n", ranks.size(), per_node, memory / 1e9);
+
+    const double eps_min = P.mpnrg_emin > 0.0 ? P.mpnrg_emin.value() : P.T / 20.0;
+    // For four operators, one of the energies is a sum of two grid points, each at most one step above the largest transition energy. The
+    // other grid points do not depend on eps_max.
+    const bool sums = ranges::any_of(requests, [](const auto &names) { return names.size() > 3; });
+    const double default_max = snapshot->max_transition() * (sums ? 2.0 * std::pow(10.0, 1.0 / P.mpnrg_bins) : 1.0);
+    eps_max = P.mpnrg_emax > 0.0 ? P.mpnrg_emax.value() : std::max(default_max, eps_min);
+    zero_tol = relative_zero_tol * eps_min;
+    if (P.mpnrg_poles) {
+      fmt::print("mpnrg: exact poles\n");
+    } else {
+      if (eps_max < eps_min) throw std::invalid_argument(fmt::format("mpnrg_emax={} must not be below mpnrg_emin={}.", eps_max, eps_min));
+      grid.emplace(P.mpnrg_bins, eps_min, eps_max);
+      fmt::print("mpnrg: grid with {} bins per decade from {} to {}, {} points\n", grid->n_dec(), grid->eps_min(), grid->energy(grid->M()),
+                 grid->num_bins());
+    }
+
+    const bool cached = !P.mpnrg_cache.value().empty();
+    if (grid && (cached || ranks.parallel())) {
+      exec.context = psf_context(*snapshot, P, *grid, zero_tol, cached ? psf_code_identity() : std::string(NRG_PROJECT_VERSION));
+      if (cached) {
+        exec.cache = &cache.emplace(P.mpnrg_cache.value());
+        if (ranks.root()) cache->create();
+      } else {
+        exec.spool = &spool.emplace(P.mpnrg_output.value() + ".parts");
+        if (ranks.root()) {
+          spool->remove(); // of an interrupted run
+          spool->create();
+        }
+      }
+    }
+    inputs = hex_hash(exec.context + snapshot->manifest().describe_contents() + fmt::format("{}", requests));
+  });
+  if (ranks.parallel()) {
+    auto reference = inputs;
+    ranks.broadcast(reference);
+    ranks.collective([&] {
+      if (inputs != reference)
+        throw std::runtime_error("mpnrg: the input files or the program differ between the MPI ranks: all ranks must see the same file system");
+    });
+    ranks.collective([&] {
+      if (ranks.root()) psfs.emplace(*snapshot, *anderson, requests, P, grid, eps_max, zero_tol);
+    });
   } else {
-    if (eps_max < eps_min) throw std::invalid_argument(fmt::format("mpnrg_emax={} must not be below mpnrg_emin={}.", eps_max, eps_min));
-    grid.emplace(P.mpnrg_bins, eps_min, eps_max);
-    fmt::print("mpnrg: grid with {} bins per decade from {} to {}, {} points\n", grid->n_dec(), grid->eps_min(), grid->energy(grid->M()), grid->num_bins());
+    psfs.emplace(*snapshot, *anderson, requests, P, grid, eps_max, zero_tol);
   }
-  PsfOutput<S> psfs(snapshot, anderson, requests, P, grid, eps_max, zero_tol);
-  calculate_psfs<S>(snapshot, diag_seed, anderson, requests, Sym, grid, zero_tol, P.task_threads(), memory_limit(P),
-                    [&psfs](const std::size_t r, PsfEntry e) { psfs.add(r, std::move(e)); });
-  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot.first(), snapshot.last());
-  psfs.finish();
+  calculate_psfs<S>(*snapshot, diag_seed, *anderson, requests, Sym, grid, zero_tol, P.task_threads(), memory,
+                    [&psfs](const std::size_t r, PsfEntry e) { psfs->add(r, std::move(e)); }, exec);
+  if (!ranks.root()) return;
+  static_cast<void>(snapshot->shell(snapshot->first())); // for seed_density(), if no function was calculated here
+  fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot->first(), snapshot->last());
+  psfs->finish();
+  if (spool) spool->remove();
+}
+
+// Discards everything written to the standard output while it exists.
+class MutedOutput {
+ private:
+   int previous = -1;
+
+ public:
+   MutedOutput() {
+     std::cout.flush();
+     std::fflush(stdout);
+     const int sink = open("/dev/null", O_WRONLY);
+     if (sink == -1) return;
+     previous = dup(STDOUT_FILENO);
+     if (previous != -1) dup2(sink, STDOUT_FILENO);
+     close(sink);
+   }
+   ~MutedOutput() {
+     if (previous == -1) return;
+     std::cout.flush();
+     std::fflush(stdout);
+     dup2(previous, STDOUT_FILENO);
+     close(previous);
+   }
+   MutedOutput(const MutedOutput &) = delete;
+   MutedOutput &operator=(const MutedOutput &) = delete;
+};
+
+// Called instead of the NRG sweeps, on rank 0. 'nodes' is the number of MPI ranks which wait in run_nrg_slave(), including this one.
+template<scalar S>
+void run_psf(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S> &diag_seed, const Operators<S> &operators_seed, const int nodes = 1) {
+  Ranks ranks;
+  if (nodes > 1) {
+    const boost::mpi::communicator world;
+    for (int i = 1; i < world.size(); i++) world.send(i, TAG_PSF, 0);
+    ranks = Ranks(world);
+    ranks.collective([] {}); // the other ranks have read their input
+  }
+  run_psf_on_ranks(P, Sym, diag_seed, operators_seed, ranks);
+}
+
+// Called on the other ranks, which read param and data themselves and write nothing but their results.
+template<scalar S> void psf_worker(const boost::mpi::communicator &world) {
+  const Ranks ranks(world);
+  const MutedOutput muted;
+  try {
+    std::optional<Params> P;
+    std::optional<InputData<S>> input;
+    ranks.collective([&] {
+      P.emplace("param", "param", nullptr, false);
+      input.emplace(*P, "data");
+    });
+    run_psf_on_ranks(*P, *input->Sym, input->diag, input->operators, ranks);
+  } catch (const std::exception &) {
+    // Rank 0 has the message and ends the run.
+  }
 }
 
 } // namespace NRG::mpnrg

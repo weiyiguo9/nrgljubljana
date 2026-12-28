@@ -156,6 +156,9 @@ void run_nrg_slave_impl(boost::mpi::environment &mpienv, boost::mpi::communicato
       case TAG_DIAG:
         eng.slave_diag(master, DP);
         break;
+      case TAG_PSF: // an mpnrg=psf run
+        mpnrg::psf_worker<S>(mpiw);
+        break;
       case TAG_EXIT:
         return; // exit from run_slave()
       default:

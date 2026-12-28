@@ -88,6 +88,23 @@ struct SnapshotManifest {
   std::map<std::string, std::string> parameters;
   std::map<size_t, ShellRecord> shells;
 
+  // Everything that fixes the physics: the data file, the chain and the parameters of the model and the truncation.
+  [[nodiscard]] std::string describe_calculation() const {
+    auto text = fmt::format("complex {}\ndata_fingerprint {}\nchain_fingerprint {}\n", complex, data_fingerprint, chain_fingerprint);
+    for (const auto &[key, value] : parameters) text += fmt::format("param {} {}\n", key, value);
+    return text;
+  }
+
+  // Everything on which the results of an mpnrg=psf run depend: in addition the numbers of the shells with the hashes of their files.
+  // The fingerprints of the file param are not included, because they also change with settings that have no effect on the snapshot.
+  [[nodiscard]] std::string describe_contents() const {
+    auto text = describe_calculation()
+      + fmt::format("GS_energy {:a}\nfdm_origin {:a}\nlog_ZZG {:a}\nmax_transition {:a}\n", GS_energy, fdm_origin, log_ZZG, max_transition);
+    for (const auto &[N, s] : shells)
+      text += fmt::format("shell {} {:a} {:a} {:a} {:a} {:a} {}\n", N, s.scale, s.shell_offset, s.wn, s.wnfactor, s.fdm_min, s.fingerprint);
+    return text;
+  }
+
   static void remove(const std::string &dir) {
     std::error_code ec;
     std::filesystem::remove(dir + "/" + fn_manifest, ec);
