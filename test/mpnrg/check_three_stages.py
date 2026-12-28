@@ -6,6 +6,7 @@
 A truncated QSZ SIAM in a magnetic field for two values of z. nrg calculates the list of PSFs that nrg-mpvertex --request
 writes, and nrg-mpvertex merges the two files. It accepts them only if the list is complete and the PSFs satisfy the sum
 rules of d and q. The default frequency grids of the two z must end at different points, as they do in production runs.
+Then the same with PSFs of up to four operators on a coarse grid, divided between two files, for one component of the vertex.
 
 test/scientific/validate_mpnrg_vertex.py checks the numbers in mpvertex.h5.
 """
@@ -70,6 +71,22 @@ def main():
         assert summary and float(summary[1]) < 1e-10, log
         assert "warning" not in log, log
         assert (directory / "mpvertex.h5").stat().st_size > 0
+    # Complete vertex, for one z
+    root, param = work / f"z{TWISTS[0]}", dict(PARAM, z=TWISTS[0], mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt", mpnrg_request="request", mpnrg_bins=2)
+    run([mpvertex, "--request", "large.request", "--operators", "4", "--spins", "uudd"], work)
+    requests = [line.split() for line in (work / "large.request").read_text().splitlines() if line.split("#")[0].strip()]
+    assert [sum(len(names) == n for names in requests) for n in (1, 2, 3, 4)] == [2, 22, 144, 384]
+    files = []
+    for part in range(2):
+        write_param(root / f"part{part}", param)
+        (root / f"part{part}" / "request").write_text("".join(" ".join(names) + "\n" for names in requests[part::2]))
+        shutil.copy(root / "init" / "data", root / f"part{part}")
+        run([nrg], root / f"part{part}")
+        files.append(root / f"part{part}" / "psf.h5")
+    log = run([mpvertex, "--formalism", "matsubara", "--spins", "uudd", "--matsubara-nu=-1,0", "--matsubara-transfer", "0,1", *files], work)
+    summary = re.search(r"^nrg-mpvertex: 1 value of z, sum rules fulfilled to (\S+), output in mpvertex.h5$", log, flags=re.M)
+    assert summary and float(summary[1]) < 1e-10, log
+    assert "vertex: bare + K1 + K2 + K2_prime + core for the spins up,up,down,down" in log, log
     print("mpnrg three stages: OK")
 
 

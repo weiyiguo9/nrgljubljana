@@ -70,12 +70,26 @@ foreach(case IN ITEMS real complex low_temperature high_temperature untruncated 
     LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
 endforeach()
 
-# Self-energies of nrg-mpvertex from those functions: all three stages for several z, against FDM and the Friedel sum rule.
-foreach(case IN ITEMS poles kondo)
+# The same for three and four operators.
+foreach(case IN ITEMS real complex more_shells untruncated)
+  set(test_name "scientific_mpnrg_multipoint_${case}")
+  add_test(NAME ${test_name}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_multipoint.py" --nrg $<TARGET_FILE:nrg>
+      --nrginit $<TARGET_FILE:nrginit++> --work-root "${CMAKE_CURRENT_BINARY_DIR}/runs/$<CONFIG>/${test_name}" ${case})
+  set_tests_properties(${test_name} PROPERTIES
+    LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
+endforeach()
+
+# Self-energies and the vertex of nrg-mpvertex from those functions. All three stages run, for one or several z. The self-energies are compared
+# with FDM and the Friedel sum rule, and the vertex of short chains with exact diagonalization.
+add_executable(exact_vertex exact_vertex.cc)
+target_link_libraries(exact_vertex nrgljubljana_c project_warnings)
+nrgljubljana_apply_strict_floating_point(exact_vertex)
+foreach(case IN ITEMS poles kondo four_point four_point_truncated)
   set(test_name "scientific_mpnrg_vertex_${case}")
   add_test(NAME ${test_name}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/validate_mpnrg_vertex.py" --nrg $<TARGET_FILE:nrg>
-      --nrginit $<TARGET_FILE:nrginit++> --mpvertex $<TARGET_FILE:nrg-mpvertex>
+      --nrginit $<TARGET_FILE:nrginit++> --mpvertex $<TARGET_FILE:nrg-mpvertex> --exact-vertex $<TARGET_FILE:exact_vertex>
       --work-root "${CMAKE_CURRENT_BINARY_DIR}/runs/$<CONFIG>/${test_name}" ${case})
   set_tests_properties(${test_name} PROPERTIES
     LABELS "scientific;mpnrg" TIMEOUT 600 PROCESSORS 1 ENVIRONMENT "${SCIENTIFIC_TEST_ENV}")
