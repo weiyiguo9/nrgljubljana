@@ -84,7 +84,7 @@ and `fusion_copies`, with zero-based numbers for each element of `ancestors`.
 ## Partial Spectral Functions: `psf.h5`
 
 Written by a run with [`mpnrg=psf`](mpnrg.md#partial-spectral-functions), under the name given by `mpnrg_output`. The file appears only when it is
-complete. `c++/mpnrg/psf_file.hpp` contains functions to read it in C++. Energies are in the
+complete. `c++/mpnrg/psf_file.hpp` contains functions to read it in C++, also one entry at a time. Energies are in the
 unit of energy of the model. Single values are arrays with one element.
 
 | Dataset | Content |
@@ -108,9 +108,10 @@ unit of energy of the model. Single values are arrays with one element.
 | `psf/<k>/operators` | Names $O_1,\ldots,O_\ell$ of entry $k=0,1,\ldots$, in the order of the request |
 | `psf/<k>/peaks` | Number of peaks; 1 for an expectation value. With 0 the datasets below `total_weight` are absent. |
 | `psf/<k>/connected` | 0: disconnected parts are included |
+| `psf/<k>/absolute_weight` | Sum of the absolute values of the weights |
 | `psf/<k>/total_weight` | Real and imaginary part of the sum of all weights, calculated before binning |
 | `psf/<k>/weights` | Integrated weights of the peaks, not a density. For `complex` the imaginary parts are in `weights-imag`. |
-| `psf/<k>/bins` | For `binned`: table of the bins $b$, one row per peak and one column per frequency |
+| `psf/<k>/bins` | For `binned`: table of the bins $b$, one row per peak and one column per frequency. The rows are sorted by the bins of $\varepsilon_1$, then $\varepsilon_2$, $\varepsilon_3$ |
 | `psf/<k>/energies` | For `poles`: the same table with energies |
 | `psf/<k>/clamped_weight` | For each frequency, the weight from beyond the grid contained in the outermost bins, with `clamped_weight-imag` for `complex` |
 

@@ -548,8 +548,9 @@ Two runs with the same `data`; see [the procedure and the conventions](mpnrg.md)
 | `mpnrg_output` | string | `psf.h5` | Name of the [result file](hdf5-output.md#partial-spectral-functions-psfh5). An existing file is replaced. |
 | `mpnrg_bins` | integer | 16 | Points per decade of the [frequency grid](mpnrg.md#frequency-grid), at least 1. |
 | `mpnrg_emin` | real | 0 | Lowest positive point of the grid. 0: `T/20`. |
-| `mpnrg_emax` | real | 0 | The grid ends at the first point that is not below this energy. Weight at higher energies is assigned to the last point, with a warning. 0: the highest transition energy in the snapshot, so that this does not occur. |
-| `mpnrg_poles` | boolean | false | Write the peaks with their exact energies. Excludes `mpnrg_bins`, `mpnrg_emin` and `mpnrg_emax`. |
+| `mpnrg_emax` | real | 0 | The grid ends at the first point that is not below this energy. Weight at higher energies is assigned to the last point, with a warning. 0: the highest transition energy in the snapshot, or more [for four operators](mpnrg.md#frequency-grid), so that this does not occur. |
+| `mpnrg_poles` | boolean | false | Write the peaks with their exact energies. Excludes `mpnrg_bins`, `mpnrg_emin` and `mpnrg_emax`. With three and four operators only for chains without truncation. |
+| `mpnrg_memory` | real | 0 | Memory limit in GB ($10^9$ bytes) for functions of three and four operators. If all of them together need more, they are [calculated in several passes](mpnrg.md#cost-of-three-and-four-operators). 0: 70% of the installed memory. |
 | `mpnrg_verify` | boolean | false | `mpnrg=psf` only: repeat the [complete verification](mpnrg.md#consistency-checks) of the snapshot before the calculation. |
 
 Both modes need `symtype=QSZ` and `T`, and exclude `tdnrg`, `floquet`, `substeps`, `project`, `lastalloverride=true` and `diagratio` below 1. The

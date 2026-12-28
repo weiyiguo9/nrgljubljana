@@ -26,44 +26,6 @@ std::vector<OperatorTuple> parse(const std::string &text) {
   return parse_requests(in, "FILE");
 }
 
-// Shells of a truncated chain with the full density matrix at temperature T, calculated from its definition.
-template<scalar S> struct Shells {
-  static constexpr double T = 0.2;
-  Chain<S> chain;
-  std::vector<ShellData<S>> shells;
-  DensMatElements<S> seed_density;
-
-  explicit Shells(const std::vector<std::size_t> &keep) {
-    chain.P.Nmax = keep.size();
-    for (const auto k : keep) chain.grow(k);
-    double Z = 0;
-    double environment = std::pow(4.0, double(keep.size() - 1));
-    for (std::size_t N = 0; N < keep.size(); N++, environment /= 4.0) {
-      auto &shell = shells.emplace_back();
-      shell.N = N;
-      shell.last = N + 1 == keep.size();
-      shell.diag = chain.shells[N].all;
-      shell.substruct = chain.shells[N].substruct;
-      for (const auto &[I, eig] : shell.diag) {
-        std::vector<double> w(eig.getnrall(), 0.0);
-        for (const auto s : eig.Drange()) Z += w[s] = environment * std::exp(-eig.values.abs_zero(s) / T);
-        if (shell.last) {
-          auto &rho = shell.rho[I] = zero_matrix<S>(w.size());
-          for (const auto s : range0(w.size())) rho(s, s) = w[s];
-        } else
-          shell.discarded[I] = w;
-      }
-    }
-    for (auto &shell : shells) {
-      for (auto &rho : shell.rho | ranges::views::values) rho /= Z;
-      for (auto &w : shell.discarded | ranges::views::values)
-        for (auto &x : w) x /= Z;
-    }
-    for (auto N = keep.size() - 1; N > 0; N--) shells[N - 1].rho = reduced_density_matrix(shells[N], shells[N - 1].diag, *chain.sym);
-    seed_density = reduced_density_matrix(shells[0], chain.seed, *chain.sym);
-  }
-};
-
 // Element <i|O|j>, zero if the block is absent
 template<scalar S> S element(const TransferOperator<S> &op, const Invar &bra, const std::size_t i, const Invar &ket, const std::size_t j) {
   const auto *m = op.transfer().bra(ket) == bra ? op.find(ket) : nullptr;
@@ -80,6 +42,13 @@ TEST(MpnrgRequest, Parse) { // NOLINT
   EXPECT_EQ(r[2], (OperatorTuple{"contact:q_up,d_down", "contact:qdag_up,ddag_down"}));
 }
 
+TEST(MpnrgRequest, SeveralLengths) { // NOLINT
+  const auto r = parse("d_up ddag_up n_up\nd_up ddag_up\nd_up ddag_up d_down ddag_down\n");
+  ASSERT_EQ(r.size(), 3u);
+  EXPECT_EQ(r[0].size(), 3u);
+  EXPECT_EQ(r[2], (OperatorTuple{"d_up", "ddag_up", "d_down", "ddag_down"}));
+}
+
 TEST(MpnrgRequest, Errors) { // NOLINT
   const auto expect = [](const std::string &text, const std::string &error) {
     const auto e = message([&] { static_cast<void>(parse(text)); });
@@ -87,8 +56,6 @@ TEST(MpnrgRequest, Errors) { // NOLINT
   };
   expect("# nothing\n", "does not contain any request");
   expect("n_up\nd_up d_dn\n", "FILE, line 2: unknown operator d_dn");
-  expect("d_up ddag_up n_up\n", "of 3 operators are not implemented yet");
-  expect("d_up ddag_up d_down ddag_down\n", "of 4 operators are not implemented yet");
   expect("n_up n_up n_up n_up n_up\n", "at most four");
   EXPECT_NE(message([] { static_cast<void>(read_requests("does/not/exist")); }).find("mpnrg_request"), std::string::npos);
 }
@@ -255,15 +222,20 @@ TEST(MpnrgPsf, CanonicalRequests) { // NOLINT
                              {"contact:q_up,d_up", "contact:qdag_up,ddag_up"},       // zero operators
                              {"d_up", "ddag_down"},                                  // zero by symmetry
                              {"contact:q_up,ddag_up"},
-                             {"n_down"}},
+                             {"n_down"},
+                             {"contact:q_up,d_down", "ddag_down", "ddag_up"},        // U S[pair, d^dag_down, d^dag_up]
+                             {"contact:q_down,d_up", "ddag_down", "ddag_up"},        // the same with the opposite sign
+                             {"d_up", "contact:q_up,ddag_up", "contact:q_down,ddag_down", "ddag_up"}},
                             canonical_forms(U), transfers);
   EXPECT_EQ(c.functions, (std::vector<CanonicalRequests::Tuple>{{Factor("pair", false), Factor("pair", true)},
                                                                 {Factor("pair", true), Factor("pair", false)},
                                                                 {Factor("d_up", false), Factor("d_up", true)},
                                                                 {Factor("flip", false), Factor("flip", true)},
-                                                                {Factor("n_down", false)}}));
-  const std::vector<std::optional<std::size_t>> functions{0, 0, 1, 2, 3, std::nullopt, std::nullopt, 4, 4};
-  const std::vector<double> coefficients{U * U, -U * U, U * U, 1, U * U, 0, 0, U, 1};
+                                                                {Factor("n_down", false)},
+                                                                {Factor("pair", false), Factor("d_down", true), Factor("d_up", true)},
+                                                                {Factor("d_up", false), Factor("n_down", false), Factor("n_up", false), Factor("d_up", true)}}));
+  const std::vector<std::optional<std::size_t>> functions{0, 0, 1, 2, 3, std::nullopt, std::nullopt, 4, 4, 5, 5, 6};
+  const std::vector<double> coefficients{U * U, -U * U, U * U, 1, U * U, 0, 0, U, 1, U, -U, U * U};
   ASSERT_EQ(c.multiples.size(), functions.size());
   for (const auto r : range0(functions.size())) {
     EXPECT_EQ(c.multiples[r].function, functions[r]) << r;

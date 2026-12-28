@@ -33,6 +33,9 @@ contact:q_up,d_down contact:qdag_up,ddag_down
 n_up n_up
 n_up
 """
+LARGE_REQUEST = """d_up ddag_up n_down
+d_up ddag_up d_down ddag_down
+"""
 # The hybridization has a complex phase, so that the eigenvectors are complex.
 COMPLEX_MODEL = """def1ch[1];
 Hc = gammaPolCh[1] Sum[(1 + I)/Sqrt[2] nc[f[CR, 0, s], d[AN, s]] + (1 - I)/Sqrt[2] nc[d[CR, s], f[AN, 0, s]], {s, {DO, UP}}];
@@ -74,7 +77,7 @@ def main():
         run([nrginit], directory)
         return directory / "data"
 
-    def solve(directory, param, data, checkpoint=None, error=None, request=REQUEST):
+    def solve(directory, param, data, checkpoint=None, error=None, request=REQUEST + LARGE_REQUEST):
         write_param(directory, param, EXTRA)
         if param.get("mpnrg") == "psf" and request:
             (directory / "request").write_text(request)
@@ -119,13 +122,14 @@ def main():
         assert outputs == {"psf.h5"}, f"unexpected files {outputs}"
         assert "with U=0.7 (determined from data)" in log
         weights = [complex(w.replace("i", "j")) for w in re.findall(r"^  \S.*: weight (\S+), ", log, flags=re.M)]
-        assert len(weights) == 6 and abs(weights[0] + weights[1] - 1) < 1e-10 and abs(weights[1] - weights[5]) < 1e-10, weights
+        assert len(weights) == 8 and abs(weights[0] + weights[1] - 1) < 1e-10 and abs(weights[1] - weights[5]) < 1e-10, weights
+        assert "2 functions of three and four operators in 1 pass: about" in log, "the estimate of memory and work"
         assert "WARNING: weight" not in log
         log = solve(root / "psf_verify", dict(param, **STAGE2, mpnrg_verify="true"), data)
         assert "mpnrg: snapshot verified" in log
         log = solve(root / "psf_grid", dict(param, **STAGE2, mpnrg_emax=0.3, mpnrg_bins=4, mpnrg_emin=0.01, mpnrg_output="low.h5"), data)
         assert "WARNING: weight" in log and "beyond mpnrg_emax=0.3" in log and (root / "psf_grid" / "low.h5").exists()
-        solve(root / "psf_poles", dict(param, **STAGE2, mpnrg_poles="true"), data)
+        solve(root / "psf_poles", dict(param, **STAGE2, mpnrg_poles="true"), data, request=REQUEST)
         assert {p.name for p in snapshot.iterdir()} == expected_files, "the snapshot must not change"
 
     root, param = work / "real", PARAM
@@ -158,7 +162,10 @@ def main():
 
     rejected("no_request", "Can't open request", request=None)
     rejected("operator", "request, line 2: unknown operator d_dn", request="n_up\nd_dn ddag_dn\n")
-    rejected("three", "of 3 operators are not implemented yet", request="d_up ddag_up n_up\n")
+    rejected("five", "at most four", request="n_up n_up n_up n_up n_up\n")
+    rejected("poles", "exact energies only for chains without truncation", {"mpnrg_poles": "true"}, request=LARGE_REQUEST)
+    rejected("memory", "Reduce mpnrg_bins, or increase mpnrg_memory", {"mpnrg_memory": 1e-5}, request=LARGE_REQUEST)
+    assert not list((root / "rejected" / "memory").glob("psf.h5*")), "an unfinished file must not remain"
     rejected("output", "The directory of mpnrg_output=nowhere/psf.h5 does not exist", {"mpnrg_output": "nowhere/psf.h5"})
     rejected("no_A_d", "the doublet A_d is missing", file=initialize(root / "init_no_A_d", dict(param, ops="n_d"), EXTRA))
     rejected("steps", "mpnrg_snapshot requires mpnrg=psf", {"mpnrg": "snapshot"})

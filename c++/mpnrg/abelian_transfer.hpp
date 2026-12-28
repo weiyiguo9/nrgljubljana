@@ -54,6 +54,13 @@ class Propagator {
      if (!qsz) throw std::invalid_argument("mpnrg supports only the symmetry type QSZ.");
    }
 
+   // Factors of the states of the added site in the propagation of a fermionic operator of the earlier sites
+   [[nodiscard]] std::vector<double> odd_signs() const {
+     std::vector<double> signs(shell.size());
+     for (const auto &[i, ip, factor] : shell.recalc_rows(true)) signs.at(i - 1) = factor;
+     return signs;
+   }
+
    // Map 'op' from the kept states of the previous shell to all states of the current shell (kept and discarded, in the
    // order of diag). The arguments diag and substruct are those of Symmetry::recalc_doublet(): eigenvectors split in
    // blocks, and the layout of the kept states of the previous shell.

@@ -108,7 +108,8 @@ Steps 2–5 need `dm=true`, which any DM-NRG, CFS, FDM or `tdnrg` setting turns 
 
 With `mpnrg=psf`, `run_psf(...)` in `c++/mpnrg/psf_engine.hpp` replaces all sweeps. It reads the request, builds the operators from the seed,
 opens the [snapshot](mpnrg.md), reads and checks one shell after the other, propagates the operators from shell to shell with the stored
-eigenvectors, and writes the partial spectral functions to `psf.h5`.
+eigenvectors, and writes the partial spectral functions to `psf.h5`. The functions of three and four operators are calculated afterwards by
+`MultiPoint` in `c++/mpnrg/multi_point.hpp`, with one pass over the shells in each direction.
 
 ## Outputs
 

@@ -23,7 +23,7 @@ namespace NRG::mpnrg {
 
 using OperatorTuple = std::vector<OperatorId>; // O_1, ..., O_l
 
-inline constexpr std::size_t max_implemented_operators = 2;
+inline constexpr std::size_t max_operators = 4;
 
 // Returns the requested tuples in the order of the file, each of them once. 'source' is the name used in error messages.
 [[nodiscard]] inline std::vector<OperatorTuple> parse_requests(std::istream &in, const std::string &source) {
@@ -39,9 +39,7 @@ inline constexpr std::size_t max_implemented_operators = 2;
       names.push_back(name);
     }
     if (names.empty()) continue;
-    if (names.size() > 4) fail(fmt::format("{} operators; a partial spectral function has at most four.", names.size()));
-    if (names.size() > max_implemented_operators)
-      fail(fmt::format("partial spectral functions of {} operators are not implemented yet, only those of one and two operators.", names.size()));
+    if (names.size() > max_operators) fail(fmt::format("{} operators; a partial spectral function has at most four.", names.size()));
     if (std::find(requests.begin(), requests.end(), names) == requests.end()) requests.push_back(names);
   }
   if (in.bad()) throw std::runtime_error(fmt::format("Error reading {}", source));

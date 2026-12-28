@@ -415,6 +415,8 @@ class Params {
   param<int> mpnrg_bins{"mpnrg_bins", "Bins per decade for partial spectral functions", "16", all}; // N
   param<double> mpnrg_emin{"mpnrg_emin", "Lowest nonzero grid point for partial spectral functions (0: T/20)", "0", all}; // N
   param<double> mpnrg_emax{"mpnrg_emax", "Upper end of the grid for partial spectral functions (0: highest transition energy)", "0", all}; // N
+  // Partial spectral functions of three and four operators are calculated in several passes if they need more memory (mpnrg/multi_point.hpp).
+  param<double> mpnrg_memory{"mpnrg_memory", "Memory limit for partial spectral functions in GB (0: 70% of the installed memory)", "0", all}; // N
   param<bool> mpnrg_poles{"mpnrg_poles", "Write the exact poles of partial spectral functions instead of bins", "false", all}; // N
 
   // Estimate of the truncation error of the shell thermodynamics, written to td_truncation.dat.
@@ -906,7 +908,8 @@ class Params {
     if (!mpnrg_psf_run() && !mpnrg_snapshot.value().empty())
       throw std::invalid_argument("mpnrg_snapshot requires mpnrg=psf.");
     if (!mpnrg_psf_run())
-      for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_poles, &mpnrg_verify})
+      for (const auto *setting : std::initializer_list<const parambase *>{&mpnrg_request, &mpnrg_output, &mpnrg_bins, &mpnrg_emin, &mpnrg_emax, &mpnrg_memory,
+                                                                          &mpnrg_poles, &mpnrg_verify})
         if (setting->is_supplied()) throw std::invalid_argument(fmt::format("{} requires mpnrg=psf.", setting->getkeyword()));
     if (!mpnrg_run()) return;
     const auto reject = [this](const bool unsupported, const std::string_view setting) {
@@ -922,7 +925,7 @@ class Params {
     reject((diag == "dsyevr" || diag == "zheevr") && diagratio != 1.0, "partial diagonalization (diagratio<1)");
     if (mpnrg_output.value().empty()) throw std::invalid_argument("mpnrg_output must be the name of a file.");
     if (mpnrg_bins < 1) throw std::invalid_argument(fmt::format("mpnrg_bins={} must be at least 1.", mpnrg_bins.value()));
-    for (const auto *limit : {&mpnrg_emin, &mpnrg_emax})
+    for (const auto *limit : {&mpnrg_emin, &mpnrg_emax, &mpnrg_memory})
       if (!std::isfinite(limit->value()) || *limit < 0.0)
         throw std::invalid_argument(fmt::format("{}={} must be positive, or 0 for the default.", limit->getkeyword(), limit->value()));
     if (mpnrg_emin > 0.0 && mpnrg_emax > 0.0 && mpnrg_emax < mpnrg_emin)

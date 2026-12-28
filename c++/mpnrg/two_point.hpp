@@ -6,10 +6,8 @@
 // rho A is formed first, and the energy is relative to the row index of rho. This matters in the sector KD, because the
 // reduced density matrix of the kept states is not diagonal. KK is the sum over the later shells.
 //
-// The functions know nothing about the origin of the operators and about earlier shells. A refinement of a sector of a PSF
-// with more operators is thus the same sum restricted to the shells after n: the operators, possibly composites sliced in
-// the other frequencies, enter between the kept states of shell n through Replay::insert_kept(), and the sink adds the
-// frequencies of the slice. rho A can be used for all slices of B.
+// The functions know nothing about the origin of the operators and about earlier shells. PSFs of three and four operators:
+// multi_point.hpp.
 
 #ifndef _mpnrg_two_point_hpp_
 #define _mpnrg_two_point_hpp_

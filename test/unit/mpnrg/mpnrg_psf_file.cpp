@@ -114,6 +114,67 @@ TEST(PsfFile, BinnedRoundTrip) {
   }
 }
 
+TEST(PsfFile, ReadsEntriesSeparately) {
+  for (const bool complex_scalar : {false, true}) {
+    const auto psf                   = binned_example(complex_scalar);
+    const std::filesystem::path path = "mpnrg_psf_file_separate.h5";
+    {
+      PsfWriter writer(path, psf, psf.entries.size());
+      for (std::size_t k = psf.entries.size(); k-- > 0;) writer.write(k, psf.entries[k]); // any order
+      EXPECT_THROW(writer.write(0, psf.entries[0]), std::runtime_error);
+      writer.finish(psf);
+    }
+    const PsfReader reader(path);
+    ASSERT_EQ(reader.size(), psf.entries.size());
+    EXPECT_TRUE(reader.header().entries.empty());
+    for (std::size_t k = 0; k < reader.size(); k++) {
+      const auto &expected = psf.entries[k];
+      const auto summary   = reader.summary(k);
+      EXPECT_EQ(summary.operators, expected.operators);
+      EXPECT_EQ(summary.peaks, expected.peaks());
+      EXPECT_EQ(summary.connected, expected.connected);
+      EXPECT_EQ(summary.total_weight, expected.total_weight);
+      EXPECT_EQ(summary.clamped_weight, expected.clamped_weight);
+      EXPECT_EQ(summary.absolute_weight, absolute_weight(expected.weights));
+      const auto entry = reader.entry(k, false);
+      EXPECT_EQ(entry.bins, expected.bins);
+      EXPECT_TRUE(entry.energies.empty());
+      EXPECT_EQ(reader.entry(k).energies, expected.energies);
+    }
+    EXPECT_THROW(static_cast<void>(reader.summary(reader.size())), std::runtime_error);
+  }
+}
+
+// Tables with more than 65536 rows are compressed.
+TEST(PsfFile, LargeEntry) {
+  auto psf = binned_example(true);
+  auto &e  = psf.entries[1];
+  ASSERT_EQ(e.axes(), 2u);
+  e.bins.clear();
+  e.weights.clear();
+  for (int i = 0; i < 70000; i++) {
+    e.bins.push_back(i % (2 * psf.M + 1) - psf.M);
+    e.bins.push_back(i / 7 % (2 * psf.M + 1) - psf.M);
+    e.weights.emplace_back(1.0 / (i + 1), i);
+  }
+  set_energies_from_bins(psf);
+  const std::filesystem::path path = "mpnrg_psf_file_large.h5";
+  write_psf_file(path, psf);
+  expect_equal(psf, read_psf_file(path));
+}
+
+TEST(PsfFile, UnfinishedFile) {
+  const auto psf                   = binned_example(false);
+  const std::filesystem::path path = "mpnrg_psf_file_unfinished.h5";
+  std::filesystem::remove(path);
+  {
+    PsfWriter writer(path, psf, 2);
+    writer.write(0, psf.entries[0]);
+    EXPECT_THROW(writer.finish(psf), std::runtime_error);
+  }
+  for (const auto *suffix : {"", ".partial"}) EXPECT_FALSE(std::filesystem::exists(path.string() + suffix));
+}
+
 TEST(PsfFile, ExactPolesRoundTrip) {
   auto psf   = binned_example(true);
   psf.binned = false;

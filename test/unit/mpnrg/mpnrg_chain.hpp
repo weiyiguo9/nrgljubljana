@@ -23,6 +23,7 @@
 #include <mpnrg/abelian_transfer.hpp>
 #include <mpnrg/registry.hpp>
 #include <mpnrg/replay.hpp>
+#include <mpnrg/snapshot.hpp>
 
 namespace mpnrg_test {
 
@@ -202,6 +203,44 @@ template<scalar S> class Chain {
      }
      return result;
    }
+};
+
+// Shells of a truncated chain with the full density matrix at temperature T, calculated from its definition.
+template<scalar S> struct Shells {
+  static constexpr double T = 0.2;
+  Chain<S> chain;
+  std::vector<ShellData<S>> shells;
+  DensMatElements<S> seed_density;
+
+  explicit Shells(const std::vector<std::size_t> &keep) {
+    chain.P.Nmax = keep.size();
+    for (const auto k : keep) chain.grow(k);
+    double Z = 0;
+    double environment = std::pow(4.0, double(keep.size() - 1));
+    for (std::size_t N = 0; N < keep.size(); N++, environment /= 4.0) {
+      auto &shell = shells.emplace_back();
+      shell.N = N;
+      shell.last = N + 1 == keep.size();
+      shell.diag = chain.shells[N].all;
+      shell.substruct = chain.shells[N].substruct;
+      for (const auto &[I, eig] : shell.diag) {
+        std::vector<double> w(eig.getnrall(), 0.0);
+        for (const auto s : eig.Drange()) Z += w[s] = environment * std::exp(-eig.values.abs_zero(s) / T);
+        if (shell.last) {
+          auto &rho = shell.rho[I] = zero_matrix<S>(w.size());
+          for (const auto s : range0(w.size())) rho(s, s) = w[s];
+        } else
+          shell.discarded[I] = w;
+      }
+    }
+    for (auto &shell : shells) {
+      for (auto &rho : shell.rho | ranges::views::values) rho /= Z;
+      for (auto &w : shell.discarded | ranges::views::values)
+        for (auto &x : w) x /= Z;
+    }
+    for (auto N = keep.size() - 1; N > 0; N--) shells[N - 1].rho = reduced_density_matrix(shells[N], shells[N - 1].diag, *chain.sym);
+    seed_density = reduced_density_matrix(shells[0], chain.seed, *chain.sym);
+  }
 };
 
 inline void check(const std::string &what, const double residual, const double tolerance) {

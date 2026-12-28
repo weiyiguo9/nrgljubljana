@@ -9,8 +9,8 @@ follow. The calculation has two stages, similar to a [quench with two Hamiltonia
 2. `mpnrg=psf`: a run without NRG sweeps that reads the snapshot and writes the requested PSFs to `psf.h5`. Any number of
    such runs can use one snapshot.
 
-**PSFs of one operator (expectation values) and of two operators are available.** Those of three and four operators are not
-implemented yet.
+PSFs of one operator (expectation values) and of two, three and four operators are available. The functions of three and four operators need much more time
+and memory, see [Cost](#cost-of-three-and-four-operators).
 
 This page describes the two runs, the definition of the PSFs, and, from [Files](#files) on, the conventions of the snapshot
 for authors of code that uses `Snapshot<S>` in `c++/mpnrg/snapshot.hpp`. The parameters are listed under
@@ -99,6 +99,22 @@ The adjoint relation $S[A,B]=S[B^\dagger,A^\dagger]^{\ast}$ is therefore exact f
 up to a truncation error. The [greater FDM spectrum](output-formats.md#operator-order-and-spectral-sign) `A-B` is
 $S[B^\dagger,A]^{\ast}$ and the lesser one $-s\thinspace S[B,A^\dagger](-\omega)$, also for complex matrix elements and truncated chains.
 
+### Three and Four Operators
+
+The PSFs of three and four operators follow from Eqs. (62)–(71) of the paper. As for two operators, the sector of a shell in which all states are kept is
+represented by the later shells. A sector such as KKDK, with the first state kept and a discarded state between two of the operators, is refined by the later shells:
+the product of these operators through the discarded states, e.g. $\sum_{s\in D}B_{Ks}C_{sK}$, is a new operator between the kept states, resolved in the
+energies of $s$. Two rules complete the definition for truncated chains:
+
+- The energies of the direct traces are relative to the row index of $\rho$. Those of the composite operators are relative to their own row index.
+- In the sector KKDK, Eq. (71b) resolves $\varepsilon_2-\varepsilon_1$ instead of $\varepsilon_2$. Both $\varepsilon_1$ and the difference are assigned to grid points
+  first. The sum of the two grid points is then divided between grid points like any other energy.
+
+The second rule is not specified in the paper. It displaces a small $\varepsilon_2$ by up to the distance of the grid points at $\varepsilon_1$; the effect on the vertex
+is discussed in the [guide of `nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators).
+
+For three and four operators the adjoint relation holds only for the total weight.
+
 ### Request
 
 `mpnrg_request` is the name of a text file with one PSF per line: the names of the operators in the order of the trace,
@@ -125,8 +141,12 @@ their adjoints. `nrg` propagates only these eight, and calculates PSFs that diff
 different functions.
 
 The PSFs are evaluated by [`nrg-mpvertex`](tools.md#nrg-mpvertex). `nrg-mpvertex --request FILE` writes the list of PSFs that its
-evaluation needs, in this format. After the runs for all $z$, `nrg-mpvertex */psf.h5` merges the files and writes the self-energies, the
-class $K_1$ of the four-point vertex and the vertex up to the order $U^2$ to [`mpvertex.h5`](hdf5-output.md#mpvertexh5).
+evaluation needs, in this format. After the runs for all $z$, `nrg-mpvertex */psf.h5` merges the files and writes the self-energies and
+the four-point vertex to [`mpvertex.h5`](hdf5-output.md#mpvertexh5). With PSFs of two operators the vertex contains the terms up to the order $U^2$, with those of
+three and four operators (`--operators 4`) it is complete.
+
+The request can be divided between several runs with the same snapshot, for example on different computers. `nrg-mpvertex` accepts any number of files
+for one $z$. Keep lines with the same second and third operator together, because these PSFs share a large part of the work.
 
 ### Frequency Grid
 
@@ -145,8 +165,11 @@ that weights can be averaged over `z`.
 
 Discarded states whose weight in the density matrix is below $10^{-30}$ are omitted.
 
+If four operators are requested, the default range is longer by a factor of $2\cdot10^{1/n_{\rm dec}}$, because one of the energies is a sum of two
+grid points. For three and four operators, bins with weights below $10^{-20}$ are not written.
+
 `mpnrg_poles=true` writes all peaks with their exact energies instead. The number of peaks is that of the nonzero matrix elements, so
-use it for tests with small `keep` only.
+use it for tests with small `keep` only. For three and four operators it requires a chain in which no states are discarded before the last shell.
 
 ### Checks Of The Result
 
@@ -162,7 +185,39 @@ If the adjoint of a requested PSF is also requested, the run prints the differen
 the relative difference of the distributions, $\sum_b\lvert S_b-S'_b\rvert/\sum_b\lvert S_b\rvert$ (with the larger of the two denominators). The second number is a truncation error, see the
 [definition](#definition). It decreases as `keep` increases.
 
-The run keeps one shell of the snapshot in memory, and the matrices of the operators between the states of this shell.
+For one and two operators the run keeps one shell of the snapshot in memory, and the matrices of the operators between the states of this shell.
+
+### Cost of Three and Four Operators
+
+The log contains the estimated memory and number of floating-point operations before the calculation begins, and then the time for each shell. Start a run
+to see the estimate, and stop it if it is too large. The following measurements are for the 384 functions of four operators of one spin component
+(`nrg-mpvertex --request FILE --operators 4 --spins uudd`), for one $z$ and 42 shells with $\Lambda=2$, $T=10^{-5}$ and real matrices, on an Apple M4 with 10 cores and 24 GB,
+application OpenMP and `taskth=10`:
+
+| `keep` | `mpnrg_bins` | Operations | Time | Memory | `psf.h5` |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 4 | $1.7\cdot10^{12}$ | 24 s | 1.2 GB | 0.3 GB |
+| 100 | 8 | $8.8\cdot10^{12}$ | 84 s | 5.6 GB | 1.4 GB |
+| 300 | 2 | $4.6\cdot10^{12}$ | 1.3 min | 1.3 GB | 0.1 GB |
+| 300 | 4 | $1.7\cdot10^{13}$ | 3 min | 2.6 GB | 0.4 GB |
+| 300 | 8 | $8.9\cdot10^{13}$ | 17 min | 8.1 GB (estimate) | 1.7 GB |
+| 1000 | 2 | $7.5\cdot10^{13}$ | 37 min | 5.9 GB (estimate) | 0.1 GB |
+| 1000 | 4 | $2.5\cdot10^{14}$ | 79 min | 11 GB (estimate) | 0.3 GB |
+| 1000 | 8 | $1.2\cdot10^{15}$ | not measured | 17 GB (estimate), 2 passes | |
+| 1000 | 16 | $6.9\cdot10^{15}$ | not measured | 18 GB (estimate), 16 passes | |
+
+Other programs ran at the same time during some of these measurements. The rate was between $3\cdot10^{10}$ and $1.1\cdot10^{11}$ operations per second, so the last two rows correspond to several hours
+and to about a day or more. The time is proportional to the number of shells, and increases by a factor of 3 to 6 if the number of bins is doubled. The memory of
+the results is proportional to the number of functions and to the third power of the number of bins.
+
+To reduce the cost, reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
+than 4 per decade can be necessary: compare the results for two values.
+
+- `taskth` has an effect only in programs with [application OpenMP](parallelism.md). The gain depends on the computer. If the cores share the units for matrix products, as on
+  Apple processors, it is small.
+- `mpnrg_memory` limits the estimated memory. Functions that do not fit together are calculated in several passes over the snapshot, which repeats
+  some work. The run stops with a message if a single function does not fit. The estimate does not contain the program itself and the fragmentation of the
+  memory: up to 0.6 GB more was used in the measurements.
 
 ## Files
 
@@ -294,7 +349,8 @@ Whenever a shell is read for the first time, `Snapshot<S>` verifies
   which the phases of the eigenvectors can differ.
 
 At the end of the `mpnrg=snapshot` run, all shells are read back and verified before the manifest is written. In addition to the first five points, this includes the reduction of the
-density matrix from each shell to the previous one, which takes about as long as the backward sweep. A `mpnrg=psf` run reads each shell once. With
+density matrix from each shell to the previous one, which takes about as long as the backward sweep. A `mpnrg=psf` run reads each shell once for functions of one
+and two operators, and several times for three and four. With
 `mpnrg_verify=true` it first repeats the complete verification.
 
 A failure ends the run with the message `Inconsistent snapshot`, and no `psf.h5` is written.
