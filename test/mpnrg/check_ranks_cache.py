@@ -3,13 +3,15 @@
 
     check_ranks_cache.py NRG NRGINIT NRG_MPVERTEX WORK_DIRECTORY H5DIFF MPIEXEC [ARGUMENTS ...] NUMPROC_FLAG
 
-A short truncated QSZ SIAM chain with PSFs of up to four operators.
+A short truncated SIAM chain with PSFs of up to four operators, mostly with symtype=QSZ.
 
 1. psf.h5 of runs with 2 and 3 ranks, with a tight memory limit and with a cache has the same numbers, bit for bit, as that of a serial run
    without a cache. The same holds for a snapshot written with 2 ranks.
 2. The cache is used by later runs. Entries that are damaged, or that are under the name of another function, are reported and calculated
    again. Entries of another snapshot or grid are not used.
 3. A failure ends a run with several ranks with the message, and without psf.h5.
+4. The same as 1 for symtype=QS, where requested functions are sums of several calculated ones. Entries written with one symmetry type
+   are not used with the other.
 """
 
 from pathlib import Path
@@ -26,7 +28,8 @@ EXTRA = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
 def write_param(directory, param):
     directory.mkdir(parents=True)
     text = "[param]\n" + "".join(f"{k}={v}\n" for k, v in param.items())
-    (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in EXTRA.items()))
+    extra = dict(EXTRA, B=0) if param["symtype"] == "QS" else EXTRA # QS has no magnetic field
+    (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in extra.items()))
 
 
 def run(command, directory, error=None):
@@ -147,6 +150,34 @@ def main():
 
     psf("too_little_memory", 3, mpnrg_memory=1e-6, error="GB of memory")
     psf("no_snapshot", 2, source="nowhere", error="is not a complete snapshot")
+    qs = dict(symtype="QS")
+    write_param(work / "init_qs", dict(PARAM, **qs))
+    run([nrginit], work / "init_qs")
+    qs_data = work / "init_qs" / "data"
+    snapshot("snapshot_qs", 0, data=qs_data, **qs)
+
+    def psf_qs(name, ranks=0, **settings):
+        directory = work / name
+        param = dict(PARAM, mpnrg="psf", mpnrg_snapshot="../snapshot_qs/ckpt", mpnrg_request="../request", mpnrg_bins=1, **qs) | settings
+        write_param(directory, param)
+        shutil.copy(qs_data, directory)
+        return run(([*mpiexec, ranks] if ranks else []) + [nrg], directory)
+
+    psf_qs("qs_serial")
+    for ranks in (2, 3):
+        psf_qs(f"qs_ranks{ranks}", ranks)
+        same(f"qs_ranks{ranks}", "qs_serial")
+    assert re.search(r"in ([2-9]|\d\d+) passes", psf_qs("qs_passes", 3, mpnrg_memory=0.001))
+    same("qs_passes", "qs_serial")
+    # The cache holds the entries of the QSZ runs above.
+    log = psf_qs("qs_fill", 2, mpnrg_cache="../cache")
+    assert cached(log) == 0, log
+    same("qs_fill", "qs_serial")
+    for name, ranks in (("qs_hit", 0), ("qs_hit_ranks", 3)):
+        log = psf_qs(name, ranks, mpnrg_cache="../cache")
+        found = re.search(r"^mpnrg: (\d+) of (\d+) functions of three and four operators are in ", log, flags=re.M)
+        assert found and found[1] == found[2] != "0", log
+        same(name, "qs_serial")
     print("mpnrg ranks and cache: OK")
 
 
