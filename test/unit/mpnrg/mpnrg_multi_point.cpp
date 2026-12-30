@@ -4,6 +4,7 @@
 
 #include <array>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -344,6 +345,69 @@ TYPED_TEST(MpnrgMultiPoint, resources) {
   EXPECT_LT(limit, 1e8);
   compare("several passes - one pass", calculate(data, operators, grid, requests, {.memory = limit}));
   EXPECT_NE(fails(1e4).find("Reduce mpnrg_bins, or increase mpnrg_memory"), std::string::npos);
+}
+
+// The division of the functions between MPI ranks
+TYPED_TEST(MpnrgMultiPoint, partition) {
+  using S = TypeParam;
+  const Shells<S> data({14, 12, 16, 12, 0});
+  const auto operators = make_anderson_operators(data.chain.seed_operators, data.chain.seed).operators;
+  const SliceGrid grid(LogGrid(6, 0.01, 5.0), 1e-9);
+  const ShellSource<S> source{data.shells};
+  MultiPointOptions options;
+  options.verbose = false;
+  const auto all = [](const std::size_t size) {
+    std::vector<std::size_t> indices(size);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+    return indices;
+  };
+  // Each function is calculated by one part, with the numbers of a calculation of all functions together.
+  {
+    const auto simple = calculate(data, operators, grid, requests, {});
+    const MultiPoint<S, ShellSource<S>> engine(source, data.chain.seed, operators, coupled(operators, requests), *data.chain.sym, grid, options);
+    EXPECT_GT(engine.work(all(requests.size())), 0.0);
+    EXPECT_EQ(engine.work({4}), 0.0); // vanishes
+    for (const std::size_t parts : {1, 2, 3, 16}) {
+      const auto division = engine.partition(parts);
+      ASSERT_EQ(division.size(), parts);
+      std::vector<int> calls(requests.size());
+      double difference = 0;
+      for (const auto &part : division)
+        engine.run(part, [&](const std::size_t k, PsfEntry e) {
+          calls[k]++;
+          difference = std::max(difference, largest_difference(simple[k], e));
+        });
+      EXPECT_EQ(calls, std::vector<int>(requests.size(), 1)) << parts << " parts";
+      EXPECT_EQ(difference, 0.0) << parts << " parts";
+    }
+  }
+  // Many functions: the parts have about the same estimated work, and together not much more than one calculation of everything.
+  {
+    const std::vector<OperatorId> names{"d_up", "ddag_up", "d_down", "ddag_down", "n_up", "n_down"};
+    std::vector<OperatorTuple> many;
+    for (const auto &a : names)
+      for (const auto &b : names)
+        for (const auto &c : names) {
+          many.push_back({a, b, c});
+          for (const auto &d : names) many.push_back({a, b, c, d});
+        }
+    const MultiPoint<S, ShellSource<S>> engine(source, data.chain.seed, operators, coupled(operators, many), *data.chain.sym, grid, options);
+    const double total = engine.work(all(many.size()));
+    for (const std::size_t parts : {2, 4, 8, 32}) {
+      const auto division = engine.partition(parts);
+      std::vector<int> calls(many.size());
+      double largest = 0, sum = 0;
+      for (const auto &part : division) {
+        for (const auto k : part) calls[k]++;
+        const double work = engine.work(part);
+        largest = std::max(largest, work);
+        sum += work;
+      }
+      EXPECT_EQ(calls, std::vector<int>(many.size(), 1)) << parts << " parts";
+      EXPECT_LT(largest * double(parts), 1.5 * sum) << parts << " parts"; // 1.01 to 1.26 here
+      EXPECT_LT(sum, 1.25 * total) << parts << " parts";                  // 1.005 to 1.04 here
+    }
+  }
 }
 
 // Tr[Y X'] = Tr[Y' X] for the propagation X' of X and the dual Y' of Y, which are restricted to some of the states
