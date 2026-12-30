@@ -381,6 +381,15 @@ tables of the responses, about 16 bytes times $F$ and the number of grid points 
 program took 7 s for both formalisms with `-j 3`, on an Apple M4 that was busy with other work, and needed 0.16 GB. Larger files have not been measured. Exact energies take much longer than
 bins, because the number of different energies is larger; use few frequencies.
 
+The self-energy on real frequencies was compared with an independent calculation, the case `02-qsz` of
+[sigma-trick-reference](https://github.com/donrolih/sigma-trick-reference): FDM spectral functions of `nrg` for 64 values of $z$, broadened
+with `broaden`, with the real parts from a Kramers–Kronig transformation on the mesh, for $U=0.5$, $\Gamma=0.03$, $\delta=0.1$, a magnetic field $B=0.01$, $\Lambda=2$, $T=10^{-10}$ and `keepenergy=10`. With
+the same parameters, `mpnrg_bins=32`, the mesh of the reference and `--sigma 0.6` (its `broaden_alpha`), $U\langle n_\sigma\rangle$ agrees to six decimal places. $\Sigma^R_S$ differs from the
+symmetric estimator of the reference by at most $4\cdot10^{-4}$ (spin up) and $7\cdot10^{-4}$ (spin down) of the largest $\lvert\Sigma_\sigma\rvert$ for $\lvert\omega\rvert<0.5$, and by
+$1\cdot10^{-3}$ and $5\cdot10^{-3}$ between 0.5 and the end of the mesh at 2; $\Sigma_L$ differs from its $F/G$ by at most $6\cdot10^{-4}$ below 0.5 and $1\cdot10^{-2}$ above, and $G$ by $1.2\cdot10^{-3}$ of its largest absolute value. With
+`--sigma 0.3` the self-energy changes by up to 0.2 of its largest value, so that the two calculations agree much better than either is converged in the width. The reference
+counts the level energies as interaction: its self-energy is $\Sigma_\sigma+\delta-U/2\pm B/2$.
+
 On real frequencies, $K_2$, $K_2'$ and the core have been tested with exact energies only, see [Tests](#tests). With broadening they have not been converged in `--sigma`, `--gamma`, `keep`,
 `mpnrg_bins` and the number of $z$, and have not been compared with published results. For the low-temperature example below with `keep=300`, 4 bins per decade and two values of $z$,
 $2\Gamma^{1222}_{\uparrow\uparrow\downarrow\downarrow}/U$ at zero frequencies is 6.47, and the Matsubara vertex at $\nu,\nu'=\pm\pi T$ is $6.04\thinspace U$ on average. The fluctuation-dissipation relations of the
