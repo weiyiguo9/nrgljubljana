@@ -51,6 +51,16 @@ struct AndersonOperators {
   OperatorSet<S> operators;        // QSZ only: d, q (4 each), n (2) and contacts (16), see d_id(), q_id(), n_id(), contact_id()
   OperatorSet<S> canonical;        // QSZ: the eight operators of canonical_forms(); QS: the five tensors of tensor_forms()
   CanonicalForms forms;            // all operators in terms of the canonical ones
+  OperatorSet<S> centred;          // result of centred_operators(), or empty: then no averages are subtracted
+
+  // Functions of three operators are calculated from the operators without their averages, where 'centred' has them. They are then
+  // the connected functions: S[A - <A>, B - <B>, C - <C>] is S[A, B, C] without its disconnected part.
+  [[nodiscard]] bool subtracts_average(const OperatorId &canonical_id, const std::size_t operators_of_function) const {
+    return operators_of_function == 3 && centred.contains(centred_id(canonical_id));
+  }
+  [[nodiscard]] const auto &factor(const OperatorId &canonical_id, const std::size_t operators_of_function) const {
+    return subtracts_average(canonical_id, operators_of_function) ? centred.at(centred_id(canonical_id)) : canonical.at(canonical_id);
+  }
 
   [[nodiscard]] const auto &d(const Leg &leg) const { return operators.at(d_id(leg)); }
   [[nodiscard]] const auto &q(const Leg &leg) const { return operators.at(q_id(leg)); }

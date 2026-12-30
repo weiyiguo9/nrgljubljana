@@ -78,8 +78,21 @@ S[O_1,\ldots,O_\ell](\varepsilon_1,\ldots,\varepsilon_{\ell-1})=\sum_{1,\ldots,\
 \rho_1\thinspace(O_1)_{12}\cdots(O_\ell)_{\ell1}\prod_{j=1}^{\ell-1}\delta(\varepsilon_j-E_{j+1}+E_1) .
 $$
 
-It contains neither the sign of a permutation of fermionic operators nor a commutator, and disconnected parts are not
-subtracted. For one operator it is the expectation value $\mathrm{Tr}\thinspace\rho O$. The two orders of a pair are two different PSFs.
+It contains neither the sign of a permutation of fermionic operators nor a commutator. For one operator it is the expectation
+value $\mathrm{Tr}\thinspace\rho O$. The two orders of a pair are two different PSFs.
+
+Disconnected parts are not subtracted from the PSFs of two and of four operators. Those of three operators are calculated without the
+averages of the operators,
+
+$$
+S[O_1-\langle O_1\rangle,\thinspace O_2-\langle O_2\rangle,\thinspace O_3-\langle O_3\rangle] ,
+$$
+
+which is the PSF without its disconnected part. Only $n_\sigma$ and the contacts $\lbrace q_\sigma,d^\dagger_\sigma\rbrace=Un_{\bar\sigma}$ have an
+average. The entries that differ from the PSF above are marked as [`connected`](hdf5-output.md#partial-spectral-functions-psfh5) in the file. The reason is the
+[grid](#frequency-grid): $S[A,C,B]$ contains $\langle C\rangle S[A,B](\varepsilon_1)\thinspace\delta(\varepsilon_2-\varepsilon_1)$. Each energy is divided
+between two grid points on its own, which assigns a part of this line to the cells beside it, whereas a program that reads the file can subtract
+$\langle C\rangle S[A,B]$ on the line only.
 The Green function of $A$ and $B$ is
 
 $$
@@ -198,7 +211,7 @@ use it for tests with small `keep` only. For three and four operators it require
 ### Checks Of The Result
 
 The run calculates and prints for each PSF the deviation of its total weight from $\mathrm{Tr}\thinspace\rho O_1\cdots O_\ell$, evaluated with the
-density matrix of the seed. This identity is exact also for truncated chains. A deviation above $10^{-8}$ ends the run. It contains
+density matrix of the seed, for three operators with the operators without their averages. This identity is exact also for truncated chains. A deviation above $10^{-8}$ ends the run. It contains
 all sum rules, for example
 
 $$

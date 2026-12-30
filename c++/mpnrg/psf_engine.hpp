@@ -337,6 +337,24 @@ void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const 
   }
   fmt::print("mpnrg: {} functions, {} different ones of {} operators\n", requests.size(), functions.size(), ids.size());
 
+  // S[A, C, B] contains <C> S[A, B] on the line eps_1 = eps_2 if C has an average. Each energy is divided between grid points on its own,
+  // which spreads this line over the cells beside it, while a program that reads the file can subtract it on the line only. The rest is
+  // an error of the connected function that is as large as <C>. The functions of three operators are therefore calculated without the
+  // averages, see AndersonOperators::centred, and marked as connected.
+  auto multi_point_functions = functions;
+  auto multi_point_operators = anderson.canonical;
+  multi_point_operators.insert(anderson.centred.begin(), anderson.centred.end());
+  std::vector<bool> connected(requests.size(), false);
+  for (const auto r : range0(requests.size()))
+    for (const auto &term : canonical.terms[r]) {
+      const auto &factors = functions[term.function].factors; // as many as the request has operators
+      for (const auto i : range0(factors.size()))
+        if (anderson.subtracts_average(factors[i].first, factors.size())) {
+          multi_point_functions[term.function].factors[i].first = centred_id(factors[i].first);
+          connected[r] = true;
+        }
+    }
+
   // Requests that contain each function. A request is passed on when all of its functions are known. The functions that differ only in the
   // channel follow one another, so that few requests wait.
   std::vector<std::vector<std::pair<std::size_t, double>>> users(functions.size());
@@ -362,6 +380,7 @@ void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const 
         sums.emplace(r, std::move(term));
       } else {
         if (axes > 1 && canonical.terms[r].size() > 1) drop_small(term); // a sum of several functions: relative to its own weights
+        term.connected = connected[r];
         sink(r, std::move(term));
       }
     }
@@ -381,7 +400,7 @@ void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const 
     });
   } else {
     if (!exec.ranks.parallel()) two_point();
-    calculate_multi_point(snapshot, diag_seed, anderson.canonical, functions, large, Sym, grid, zero_tol, threads, memory, all_requests, exec,
+    calculate_multi_point(snapshot, diag_seed, multi_point_operators, multi_point_functions, large, Sym, grid, zero_tol, threads, memory, all_requests, exec,
                           exec.ranks.parallel() ? std::function<void()>(two_point) : std::function<void()>{});
   }
   if (!exec.ranks.root()) return;
@@ -445,7 +464,7 @@ template<scalar S> class PsfOutput {
    std::vector<PsfEntry> summary; // the peaks only for functions of one and two operators
    double sum_rule = 0;
 
-   // Average of a product of requested operators with the density matrix of the seed
+   // Average of a product of requested operators with the density matrix of the seed, for three operators without their averages
    [[nodiscard]] std::complex<double> average(const OperatorTuple &names) const {
      std::map<OperatorId, Transfer> transfers;
      for (const auto &[id, op] : anderson.canonical) transfers.emplace(id, op.transfer());
@@ -454,7 +473,10 @@ template<scalar S> class PsfOutput {
      for (const auto &[k, coefficient] : canonical.terms.front()) {
        const auto &f = canonical.functions[k];
        std::vector<TransferOperator<S>> ops;
-       for (const auto &[id, is_adjoint] : f.factors) ops.push_back(is_adjoint ? adjoint(anderson.canonical.at(id)) : anderson.canonical.at(id));
+       for (const auto &[id, is_adjoint] : f.factors) {
+         const auto &op = anderson.factor(id, names.size());
+         ops.push_back(is_adjoint ? adjoint(op) : op);
+       }
        std::vector<const TransferOperator<S> *> pointers;
        for (const auto &op : ops) pointers.push_back(&op);
        sum += coefficient * std::complex<double>(seed_average(snapshot.seed_density(), pointers, f.channel));
@@ -610,6 +632,8 @@ void run_psf_on_ranks(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S>
       snapshot->verify();
       fmt::print("mpnrg: snapshot verified\n");
     }
+    static_cast<void>(snapshot->shell(snapshot->first())); // for seed_density()
+    anderson->centred = centred_operators(anderson->canonical, snapshot->seed_density(), diag_seed);
     memory = memory_limit(P, per_node);
     if (ranks.parallel()) fmt::print("mpnrg: {} MPI ranks, {} on this computer, {:.3g} GB of memory for each\n", ranks.size(), per_node, memory / 1e9);
 
@@ -661,7 +685,6 @@ void run_psf_on_ranks(const Params &P, const Symmetry<S> &Sym, const DiagInfo<S>
   calculate_psfs<S>(*snapshot, diag_seed, *anderson, requests, Sym, grid, zero_tol, P.task_threads(), memory,
                     [&psfs](const std::size_t r, PsfEntry e) { psfs->add(r, std::move(e)); }, exec);
   if (!ranks.root()) return;
-  static_cast<void>(snapshot->shell(snapshot->first())); // for seed_density(), if no function was calculated here
   if (snapshot->all_shells_read())
     fmt::print("mpnrg: snapshot {} is consistent, shells {} to {}\n", P.mpnrg_snapshot.value(), snapshot->first(), snapshot->last());
   else

@@ -60,6 +60,8 @@ inline const OperatorId flip_id = "flip"; // d^dag_down d_up
 // In QS the canonical operators are tensors: d and q with the rank 1/2, the spin with the rank 1, see make_anderson_tensors(), and the
 // scalars n = n_up + n_down and pair.
 inline const OperatorId d_tensor_id = "d", q_tensor_id = "q", n_tensor_id = "n", spin_tensor_id = "spin";
+// A canonical operator without its average, O - <O>: see centred_operators(). This name is internal as well.
+[[nodiscard]] inline OperatorId centred_id(const OperatorId &canonical) { return canonical + "-average"; }
 [[nodiscard]] inline bool is_hermitian(const OperatorId &canonical) {
   return canonical == n_id(Spin::up) || canonical == n_id(Spin::down) || canonical == n_tensor_id;
 }

@@ -62,6 +62,20 @@ template<scalar S>
   return seed_average(rho, ops, names.size() < 3 ? Transfer{} : ops[0]->transfer() + ops[1]->transfer());
 }
 
+// O - <O> for each canonical operator with an average, under the name centred_id(). Only bosonic operators that conserve charge and
+// spin have one. 'rho' is the density matrix in the basis 'diag' of the operators, as for seed_average().
+template<scalar S>
+[[nodiscard]] OperatorSet<S> centred_operators(const OperatorSet<S> &canonical, const DensMatElements<S> &rho, const DiagInfo<S> &diag) {
+  OperatorSet<S> result;
+  for (const auto &[id, op] : canonical) {
+    if (op.fermionic() || op.transfer() != Transfer{}) continue;
+    const auto one = identity(diag, op.algebra());
+    const S average = seed_average(rho, {&op}, Transfer{}) / seed_average(rho, {&one}, Transfer{});
+    result.emplace(centred_id(id), op - average * one);
+  }
+  return result;
+}
+
 // Requested functions in terms of the canonical operators. Only identities between operators are used, not relations between different
 // functions: S[A,B] = S[B^dag,A^dag]^* is not exact in the sector KD.
 struct CanonicalRequests {

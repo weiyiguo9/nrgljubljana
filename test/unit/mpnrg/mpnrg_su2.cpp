@@ -416,10 +416,13 @@ std::vector<OperatorTuple> all_requests() {
   return list;
 }
 
+// 'centred': functions of three operators without the averages of their operators, as in an mpnrg=psf run
 template<scalar S>
-std::vector<PsfEntry> calculate(const RandomChain<S> &chain, const std::vector<OperatorTuple> &requests, const std::optional<LogGrid> &grid, const std::size_t threads) {
+std::vector<PsfEntry> calculate(const RandomChain<S> &chain, const std::vector<OperatorTuple> &requests, const std::optional<LogGrid> &grid, const std::size_t threads,
+                                const bool centred = false) {
   const auto &algebra = Propagator<S>(*chain.sym).algebra();
-  const auto operators = make_anderson_operators(chain.seed_operators, chain.seed, std::nullopt, seed_tolerance, algebra);
+  auto operators = make_anderson_operators(chain.seed_operators, chain.seed, std::nullopt, seed_tolerance, algebra);
+  if (centred) operators.centred = centred_operators(operators.canonical, chain.seed_density, chain.seed);
   EXPECT_NEAR(operators.U, 0.7, 1e-12);
   std::vector<PsfEntry> entries(requests.size());
   std::vector<int> calls(requests.size());
@@ -486,6 +489,99 @@ TYPED_TEST(MpnrgSU2, all_functions_agree_with_qsz) {
     check("weights beyond the grid, QS - QSZ" + label, clamped, 1e-12);
     check("three threads - one thread" + label, repeated, 1e-14);
   }
+}
+
+// Functions of three operators without the averages of their operators are the connected functions: with exact energies,
+//   S[A, B, C] - <A> S[B, C] at (0, e) - <B> S[A, C] at (e, e) - <C> S[A, B] at (e, 0) + 2 <A><B><C> at (0, 0).
+// All other functions are not changed.
+TYPED_TEST(MpnrgSU2, connected_functions) {
+  using S = TypeParam;
+  auto requests = all_requests();
+  requests.push_back({"d_up", "ddag_up", "contact:q_up,ddag_up"}); // U times the function of (d_up, ddag_up, n_down), which is requested as well
+  requests.push_back({"d_up", "contact:q_up,ddag_up", "ddag_up"});
+  const auto transfers = name_transfers();
+  const auto has_average = [&](const std::string &name) { return transfers.at(name) == Transfer{}; };
+  const auto position_of = [&](const OperatorTuple &names) {
+    const auto it = ranges::find(requests, names);
+    if (it != requests.end()) return static_cast<std::size_t>(it - requests.begin());
+    requests.push_back(names);
+    return requests.size() - 1;
+  };
+  struct Part {
+    std::size_t at, average, pair; // position of the operator in the function, and requests
+  };
+  std::map<std::size_t, std::vector<Part>> parts; // [request of three operators with an average]
+  for (const auto r : range0(requests.size())) {
+    if (requests[r].size() != 3) continue;
+    for (const auto c : range0(std::size_t{3})) {
+      const auto names = requests[r]; // a copy: position_of() adds requests
+      if (!has_average(names[c])) continue;
+      const auto average = position_of({names[c]}), pair = position_of({names[c == 0 ? 1 : 0], names[c == 2 ? 1 : 2]});
+      parts[r].push_back({c, average, pair});
+    }
+  }
+  EXPECT_EQ(parts.size(), 36u);
+  std::size_t three_averages = 0;
+
+  using Weights = std::map<std::vector<std::int64_t>, cmpl>;
+  const auto position = [](const PsfEntry &e, const std::size_t i, const std::size_t k) { return std::llround(e.energies[i * e.axes() + k] * 1e11); };
+  for (const auto &[cutoffs, grid] : {std::pair{std::vector<double>{2.0, 0.0}, std::optional<LogGrid>()},
+                                      std::pair{std::vector<double>{0.6, 0.5, 0.0}, std::optional<LogGrid>(LogGrid(2, 0.02, 2.5))}}) {
+    RandomChain<S> qs("QS", cutoffs.size());
+    fill_qs(qs, cutoffs);
+    const auto reduced = calculate(qs, requests, grid, 2, true); // before the other chain sets the quantum numbers
+    RandomChain<S> qsz("QSZ", cutoffs.size());
+    expand(qs, qsz, cutoffs);
+    if (this->HasFatalFailure()) return;
+    const std::string label = grid ? ", bins" : ", exact energies";
+    const auto total = calculate(qsz, requests, grid, 1), connected = calculate(qsz, requests, grid, 1, true);
+    double unchanged = 0, sum = 0, distribution = 0, symmetry = 0, largest = 0;
+    for (const auto r : range0(requests.size())) {
+      const auto it = parts.find(r);
+      EXPECT_EQ(connected[r].connected, it != parts.end()) << fmt::format("{}", fmt::join(requests[r], " "));
+      EXPECT_EQ(reduced[r].connected, connected[r].connected);
+      EXPECT_FALSE(total[r].connected);
+      symmetry = std::max(symmetry, largest_difference(reduced[r], connected[r]));
+      if (it == parts.end()) {
+        unchanged = std::max(unchanged, largest_difference(connected[r], total[r]));
+        continue;
+      }
+      // The disconnected part
+      Weights expected;
+      cmpl weight = total[r].total_weight, product = 1.0;
+      for (const auto &part : it->second) {
+        const auto average = total[part.average].weights.at(0);
+        const auto &pair   = total[part.pair];
+        weight -= average * pair.total_weight;
+        product *= average;
+        if (grid) continue;
+        for (const auto i : range0(pair.peaks())) {
+          const auto e = position(pair, i, 0);
+          expected[{part.at == 0 ? 0 : e, part.at == 2 ? 0 : e}] -= average * pair.weights[i];
+        }
+      }
+      if (it->second.size() == 3) {
+        weight += 2.0 * product;
+        expected[{0, 0}] += 2.0 * product;
+        three_averages++;
+      }
+      sum = std::max(sum, std::abs(connected[r].total_weight - weight));
+      cmpl added = 0;
+      for (const auto &w : connected[r].weights) added += w;
+      sum = std::max(sum, std::abs(connected[r].total_weight - added));
+      for (const auto &w : total[r].weights) largest = std::max(largest, std::abs(w));
+      if (grid) continue;
+      for (const auto i : range0(total[r].peaks())) expected[{position(total[r], i, 0), position(total[r], i, 1)}] += total[r].weights[i];
+      for (const auto i : range0(connected[r].peaks())) expected[{position(connected[r], i, 0), position(connected[r], i, 1)}] -= connected[r].weights[i];
+      for (const auto &w : expected | ranges::views::values) distribution = std::max(distribution, std::abs(w));
+    }
+    check("other functions, with - without averages" + label, unchanged, grid ? 0.0 : 1e-14); // exact energies: other order of the sums
+    check("total weights of the connected functions" + label, sum, 1e-12);
+    check("connected functions, QS - QSZ" + label, symmetry, 1e-12);
+    if (!grid) check("connected functions - functions without their disconnected parts", distribution, 1e-12);
+    EXPECT_GT(largest, 1e-3);
+  }
+  EXPECT_GT(three_averages, 0u);
 }
 
 // Tensors of all ranks and signs against the solver's own recalculation

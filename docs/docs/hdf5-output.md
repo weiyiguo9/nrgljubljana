@@ -108,9 +108,9 @@ unit of energy of the model. Single values are arrays with one element.
 | `psf/count` | Number of entries |
 | `psf/<k>/operators` | Names $O_1,\ldots,O_\ell$ of entry $k=0,1,\ldots$, in the order of the request |
 | `psf/<k>/peaks` | Number of peaks; 1 for an expectation value. With 0 the datasets below `total_weight` are absent. |
-| `psf/<k>/connected` | 0: disconnected parts are included |
+| `psf/<k>/connected` | 0: disconnected parts are included. 1: the entry is the PSF of the operators without their averages. `nrg` writes this for three operators of which one has an average, see [PSFs](mpnrg.md#partial-spectral-functions). |
 | `psf/<k>/absolute_weight` | Sum of the absolute values of the weights |
-| `psf/<k>/total_weight` | Real and imaginary part of the sum of all weights, calculated before binning |
+| `psf/<k>/total_weight` | Real and imaginary part of the sum of all weights, calculated before binning; for `connected` entries the average of the product of the operators without their averages |
 | `psf/<k>/weights` | Integrated weights of the peaks, not a density. For `complex` the imaginary parts are in `weights-imag`. For three and four operators, peaks with weights up to $10^{-18}$ of `absolute_weight` are left out. |
 | `psf/<k>/bins` | For `binned`: table of the bins $b$, one row per peak and one column per frequency. The rows are sorted by the bins of $\varepsilon_1$, then $\varepsilon_2$, $\varepsilon_3$ |
 | `psf/<k>/energies` | For `poles`: the same table with energies |

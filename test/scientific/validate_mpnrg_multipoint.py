@@ -6,7 +6,8 @@
 For each case: mpnrg=snapshot run, which also writes the shells to raw.h5, then mpnrg=psf runs with several grids.
 
 1. All bins, the total weights and the weights beyond the grid against the dense expansion in mpnrg_oracle, which follows the formulas
-   sector by sector and shares no code with nrg. Its input is that of validate_mpnrg_psf.py.
+   sector by sector and shares no code with nrg. Its input is that of validate_mpnrg_psf.py. nrg writes the functions of three operators
+   without their disconnected parts: the expansion then has the operators minus their averages, from its own density matrix.
 2. The same results if the memory limit divides the calculation into several passes.
 3. Without truncation, the exact energies (mpnrg_poles) against the dense expansion, and an error message with truncation.
 
@@ -19,6 +20,7 @@ see the remark in validate_mpnrg_psf.py, and test/unit/mpnrg/mpnrg_multi_point.c
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
@@ -109,6 +111,20 @@ def calculate(root: Path, case: Case, nrg: Path, nrginit: Path) -> None:
             assert int(re.search(r"in (\d+) passes", log)[1]) >= 2, log
 
 
+def without_averages(structure):
+    """The same shells with O - <O> for all operators O. S[A - <A>, B - <B>, C - <C>] is the connected function of three operators."""
+    rho = reduced_density_matrices(structure)[0]
+    operators = {}
+    for name, op in structure.operators.items():
+        average = 0 if op.odd else np.trace(rho @ structure.propagate(op.matrix, False, 0))
+        operators[name] = replace(op, matrix=op.matrix - average * np.eye(len(op.matrix)))
+    return replace(structure, operators=operators)
+
+
+def has_average(name: str) -> bool:
+    return name in ("n_up", "n_down") or name in [f"contact:{q}_{s},{d}_{s}" for s in ("up", "down") for q, d in (("q", "ddag"), ("qdag", "d"))]
+
+
 def histogram(file: PsfFile, names: tuple[str, ...]) -> np.ndarray:
     M, axes = int(file.number("grid/M")), len(names) - 1
     values = np.zeros((2 * M + 1,) * axes, dtype=complex)
@@ -123,13 +139,17 @@ def histogram(file: PsfFile, names: tuple[str, ...]) -> np.ndarray:
 
 def check(report: Report, root: Path, structure, case: Case) -> None:
     clamped = 0.0
+    structures = {3: without_averages(structure), 4: structure}
     for label in GRIDS:
         file = PsfFile(root / label / "psf.h5")
         report.require("entries differ from the request", file.order == REQUESTS)
+        marked = [names for names in REQUESTS if file.get(names, "connected")[0] != 0]
+        subtracted = [names for names in REQUESTS if len(names) == 3 and any(map(has_average, names)) and len(file.weights(names))]
+        report.require("the functions of three operators with an average are marked as connected, and no other", marked == subtracted and len(marked) >= 7)
         grid = file.grid()
         for length in (3, 4):
             tuples = [names for names in REQUESTS if len(names) == length]
-            expected = [binned_psf(structure, names, grid) for names in tuples]
+            expected = [binned_psf(structures[length], names, grid) for names in tuples]
             report.compare(f"{label} grid, {len(tuples)} functions of {length} operators, bins - oracle", [histogram(file, names) for names in tuples],
                            [e.values for e in expected], 1e-12)
             report.compare(f"{label} grid, {length} operators, total weight - oracle", [file.total(names) for names in tuples],
@@ -147,8 +167,8 @@ def check(report: Report, root: Path, structure, case: Case) -> None:
     if not case.truncated:
         poles, file = PsfFile(root / "poles/psf.h5"), PsfFile(root / "default/psf.h5")
         grid = file.grid()
-        difference = [np.abs(bin_poles(grid, *poles.poles(names)).values - binned_psf(structure, names, grid).values).max() for names in REQUESTS
-                      if len(poles.weights(names))]
+        difference = [np.abs(bin_poles(grid, *poles.poles(names)).values - binned_psf(structures[len(names)], names, grid).values).max()
+                      for names in REQUESTS if len(poles.weights(names))]
         report.require("poles of all functions that do not vanish", len(difference) == len(REQUESTS) - 2)
         report.compare("exact energies, binned here - oracle", difference, 0, 1e-12)
 
