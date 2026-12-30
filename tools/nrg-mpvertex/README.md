@@ -431,7 +431,8 @@ of the causal vertex and of $2\Gamma^{1222}$ follow the Fermi liquid, Eq. (146),
 leave it above a quarter of the Kondo temperature. The asymmetry grows with the frequencies: for $k=1222$ it is at most
 $0.076\thinspace U$ up to the Kondo temperature and $0.20\thinspace U$ up to $U$, where the component reaches $0.7\thinspace U$ and $7\thinspace U$. With 8 bins it is $0.29\thinspace U$ and $0.63\thinspace U$. It is most visible in the real part of $2\Gamma^{1222}$:
 on the line $\nu'=\nu$ this is $1.91\thinspace U$ and $1.79\thinspace U$ at the Kondo temperature below and above zero with 16 bins, and $2.08\thinspace U$ and $1.55\thinspace U$ with 8. These evaluations took
-23 min and 15 min with `-j 64`.
+23 min and 15 min with `-j 64`. For the weak interaction on $129\times129$ frequencies up to $4\Gamma$ (Fig. 14), with 8 bins, the asymmetry is at most $0.004\thinspace U$, where the component reaches
+$0.13\thinspace U$; this took 6 min with `-j 128`.
 
 The PSFs of the strong interaction took, for one $z$ with 4 MPI ranks of 8 threads on a node with two AMD EPYC 7742 (128 cores; the four $z$ ran side by side), 110 s, 500 s and 2600 s for
 4, 8 and 16 bins per decade with `keep=450`, and 160 s and 1700 s for `keep=300` and 700 with 8 bins. The files have 0.4 GB, 1.0 GB and 6 GB for each $z$. For the four files and the default
