@@ -121,7 +121,8 @@ For three and four operators the adjoint relation holds only for the total weigh
 With `symtype=QS` in both runs, the operators are tensors and the states are multiplets. The request and `psf.h5` do not change: they contain the
 functions of the spin components listed below, and `nrg-mpvertex` reads the files like those of a `QSZ` run. `keep` counts multiplets
 in `QS` and states in `QSZ`. To compare the two, select the states by their energy with `keepenergy`, and choose a `keep` that is large enough not to
-limit their number.
+limit their number. In such a comparison with up to 1136 kept states (492 multiplets, 42 shells, `mpnrg_bins=4`), all functions of two, three and four operators agreed to $10^{-12}$ of
+their largest weights.
 
 `nrg` calculates functions without spin components, and each requested function is a linear combination of them. A product of two operators of
 spin 1/2 has a singlet and a triplet part, so that four operators $d$ or $q$ have two functions, with the first two operators coupled to $K=0$ or 1:
@@ -233,8 +234,10 @@ Other programs ran at the same time during some of these measurements. The rate 
 and to about a day or more. The time is proportional to the number of shells, and increases by a factor of 3 to 6 if the number of bins is doubled. The memory of
 the results is proportional to the number of functions and to the third power of the number of bins.
 
-The time with `symtype=QS` has not been measured for this model. For the same kept states (2040 in 856 multiplets in the largest shell, `mpnrg_bins=4`),
-`nrg` estimates $1.6\cdot10^{13}$ operations and 2.9 GB with `QS`, and $6.9\cdot10^{13}$ operations and 10 GB with `QSZ`.
+`symtype=QS` needs about a quarter of the operations and a third of the memory of `QSZ`. For the same kept states (2040 in 856 multiplets in the largest shell, `mpnrg_bins=4`),
+`nrg` estimates $1.6\cdot10^{13}$ operations and 2.9 GB with `QS`, and $6.9\cdot10^{13}$ operations and 10 GB with `QSZ`. On 32 cores of the cluster
+[below](#mpi-ranks), with 32 ranks and the same request for both, the run for 1136 states in 492 multiplets took 36 s with `QS` and 93 s with `QSZ`, and that for
+568 states in 254 multiplets 18 s and 36 s. The states were selected with `keepenergy`, so that both symmetry types keep the same ones.
 
 To reduce the cost, use `symtype=QS` if there is no magnetic field, and reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
 than 4 per decade can be necessary, and at low temperatures the vertex needs a large `keep`, see the
@@ -253,17 +256,52 @@ about 12%, and reading the shells, propagating the operators and `Y` and `Z` a f
 
 #### MPI Ranks
 
-`mpiexec -n N nrg` divides the functions of three and four operators between $N$ ranks, such that functions which share
-composite operators stay together. Each rank reads the snapshot itself, so that all of them must see the directory of the run and the
-snapshot, e.g. on the parallel file system of a cluster. The composites which several ranks need are calculated by each of them. The
-result does not depend on the number of ranks, bit for bit, if the BLAS/LAPACK library gives the same results in each run, e.g. with
-one thread. The log of rank 0 lists the number of functions and the time of each rank. Functions of one and two operators and
-`mpnrg_poles=true` are calculated by rank 0 alone. See [Parallelism](parallelism.md#mpi-in-mpnrgpsf-runs) for the memory and threads.
+`mpiexec -n N nrg` (or `srun`) divides the functions of three and four operators between $N$ ranks. Each rank reads the snapshot
+itself, so that all of them must see the directory of the run and the snapshot, e.g. on the parallel file system of a cluster.
+Functions of one and two operators and `mpnrg_poles=true` are calculated by rank 0 alone. See
+[Parallelism](parallelism.md#mpi-in-mpnrgpsf-runs) for the memory and threads.
 
-The gain in time has not been measured on a cluster. The equality of the results was tested for 1, 2 and 3 ranks on short chains. The
-functions are divided with cost estimates from one small `QSZ` calculation, so the ranks may finish at different times. On a laptop
-with four fast cores that was busy with other work, 4 ranks took about 0.7 of the time of one process with threaded BLAS/LAPACK
-(`keep=100`, 2 bins per decade).
+The functions are divided before the calculation, such that the estimated numbers of floating-point operations of the ranks are
+equal, and that functions which share composite operators stay together where this is possible. A rank calculates everything that
+its functions need: the operators on all shells, `Y` and `Z`, and its composites, also those which other ranks calculate as well.
+The work of all ranks together therefore increases with their number. The log of rank 0 lists the number of functions, the
+estimated operations and the time of each rank.
+
+The following times are those of the whole `mpnrg=psf` run for the 552 functions of
+`nrg-mpvertex --request FILE --operators 4 --spins uudd`, with `QSZ`, 42 shells with $\Lambda=2$ and `mpnrg_bins=4`, on nodes of
+JURECA-DC with 128 cores (two AMD EPYC 7742) and 512 GB, with GCC 14, MKL and Open MPI. `taskth` and the number of BLAS threads
+were the number of threads of a rank.
+
+| Nodes | Ranks on each node × threads | `keep=300` | `keep=1000` |
+| --- | --- | --- | --- |
+| 1 | 1 × 1 | 1234 s | |
+| 1 | 1 × 128 | 61 s | |
+| 1 | 4 × 32 | 30 s | 662 s |
+| 1 | 8 × 16 | 26 s | 601 s |
+| 1 | 16 × 8 | 25 s | 593 s |
+| 1 | 32 × 4 | 28 s | 575 s |
+| 1 | 64 × 2 | 27 s | 669 s |
+| 1 | 128 × 1 | 34 s | 1060 s |
+| 2 | 128 × 1 | 28 s | 617 s |
+| 4 | 128 × 1 | 28 s | 546 s |
+| 4 | 16 × 8 | 20 s | 215 s |
+
+- With `keep=300`, 128 ranks needed between 16 s and 28 s each, and the run a few seconds more for its start, the functions of one
+  and two operators and the output. More than one node gains little for a calculation of this size.
+- With `keep=1000`, ranks alone do not use a node well. The estimated work of all 128 ranks is $5.1\cdot10^{14}$ operations, that of
+  16 ranks $3.3\cdot10^{14}$. Moreover, the memory of the node divided by 128 does not hold `Y` and `Z` of all shells. They are
+  then calculated in segments of the chain, which doubles their time and is not part of these estimates: on rank 0 they took 578 s
+  of 777 s. On four nodes, each of the 512 ranks has about one function and repeats nearly all the common work.
+- Use therefore a few ranks with several threads on each node for large matrices, e.g. 16 ranks with 8 threads. Between 4 and 64
+  ranks on a node the time changes little.
+
+The result does not depend on the number of ranks, of nodes and of `taskth`, bit for bit, if BLAS/LAPACK uses one thread, e.g. with
+`MKL_NUM_THREADS=1`. This was the case in all these runs with one thread per rank, and also with ranks spread unevenly over the
+nodes and with results from the [cache](#cache). A threaded BLAS/LAPACK is used with all its threads in loops of a single task, and
+everywhere with `taskth=1`. The result can then depend on the division in the last digits: with MKL, 5 of the 552 functions with
+`keep=300` and 64 ranks × 2 threads differed from the others by at most $10^{-18}$ of the largest weight, and all values with
+`keep=1000` and 32 × 4 or 64 × 2 agreed with the others to a relative difference of $10^{-14}$. The other divisions of the table gave
+the same bits also with threads. `MKL_CBWR=AUTO` did not remove the differences.
 
 #### Cache
 
