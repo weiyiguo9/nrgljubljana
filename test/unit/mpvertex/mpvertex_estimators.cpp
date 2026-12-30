@@ -340,7 +340,7 @@ TEST(Vertex, TransferFrequencies) {
         for (const int nu_prime : mesh.fermionic_prime)
           for (const int omega : mesh.transfer) expected.insert(transfer_frequency(r, leg_frequencies(parametrization, nu, nu_prime, omega)));
       EXPECT_EQ(transfer_frequencies(r, mesh), std::vector<int>(expected.begin(), expected.end()));
-      if (r == parametrization) EXPECT_EQ(transfer_frequencies(r, mesh), mesh.transfer);
+      if (r == parametrization) { EXPECT_EQ(transfer_frequencies(r, mesh), mesh.transfer); }
     }
   }
 }

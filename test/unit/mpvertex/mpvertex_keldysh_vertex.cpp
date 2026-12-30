@@ -94,7 +94,7 @@ namespace {
               const auto expected = from_time_evolution(solution, ops, omega[i], indices_of(c, ops.size()), gamma);
               scale               = std::max(scale, std::abs(expected));
               difference          = std::max(difference, std::abs(result[c][i] - expected));
-              if (c == 0) EXPECT_EQ(result[c][i], 0.0); // causality: 1...1
+              if (c == 0) { EXPECT_EQ(result[c][i], 0.0); } // causality: 1...1
             }
           EXPECT_GT(scale, 1e-3);
           EXPECT_LT(difference, 1e-10 * scale) << ops[0].name << ' ' << ops.size() << ' ' << gamma;

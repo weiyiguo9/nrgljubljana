@@ -242,7 +242,7 @@ void check_keldysh_classes(const H5Easy::File &file, const std::string &spins, c
   }
   EXPECT_GT(size, 0.1);
   EXPECT_EQ(file.exist(group + "core"), with_core);
-  if (with_core) EXPECT_GE(load(file, group + "core/0/" + spins + "/1222").rows(), 5);
+  if (with_core) { EXPECT_GE(load(file, group + "core/0/" + spins + "/1222").rows(), 5); }
 }
 
 // PSFs of up to three and four operators for two z and a few frequencies. The classes in the file add up to the vertex.

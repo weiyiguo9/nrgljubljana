@@ -464,7 +464,7 @@ namespace {
         const std::string label = binning == Binning::sum ? "sum" : "independent";
         for (const auto &error : {k2_error, core_error, vertex_error})
           EXPECT_LT(error.back(), error.front() / 60.0) << label << testing::PrintToString(error);
-        if (binning == Binning::sum) EXPECT_GT(core_error.back(), 2.0 * independent_core_error);
+        if (binning == Binning::sum) { EXPECT_GT(core_error.back(), 2.0 * independent_core_error); }
         independent_core_error = core_error.back();
       }
     }
