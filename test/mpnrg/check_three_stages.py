@@ -6,7 +6,8 @@
 A truncated QSZ SIAM in a magnetic field for two values of z. nrg calculates the list of PSFs that nrg-mpvertex --request
 writes, and nrg-mpvertex merges the two files. It accepts them only if the list is complete and the PSFs satisfy the sum
 rules of d and q. The default frequency grids of the two z must end at different points, as they do in production runs.
-Then the same with PSFs of up to four operators on a coarse grid, divided between two files, for one component of the vertex.
+Then the same with PSFs of up to four operators on a coarse grid, divided between two files, for one component of the vertex,
+and once more for a weak interaction: q is proportional to U, and the small weights of the PSFs of several q must be stored too.
 
 test/scientific/validate_mpnrg_vertex.py checks the numbers in mpvertex.h5.
 """
@@ -23,10 +24,10 @@ EXTRA = dict(eps=-0.17, U=0.7, Gamma=0.08, B=0.1)
 TWISTS = (0.5, 1.0)
 
 
-def write_param(directory, param):
+def write_param(directory, param, extra=EXTRA):
     directory.mkdir(parents=True)
     text = "[param]\n" + "".join(f"{k}={v}\n" for k, v in param.items())
-    (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in EXTRA.items()))
+    (directory / "param").write_text(text + "\n[extra]\n" + "".join(f"{k}={v}\n" for k, v in extra.items()))
 
 
 def run(command, directory):
@@ -86,6 +87,18 @@ def main():
     log = run([mpvertex, "--formalism", "matsubara", "--spins", "uudd", "--matsubara-nu=-1,0", "--matsubara-transfer", "0,1", *files], work)
     summary = re.search(r"^nrg-mpvertex: 1 value of z, sum rules fulfilled to (\S+), output in mpvertex.h5$", log, flags=re.M)
     assert summary and float(summary[1]) < 1e-10, log
+    assert "vertex: bare + K1 + K2 + K2_prime + core for the spins up,up,down,down" in log, log
+    # The same for an interaction that is smaller by the factor 1000: nrg-mpvertex compares the sum of the stored weights with the total weight
+    weak, extra = work / "weak", dict(eps=-0.00017, U=0.0007, Gamma=0.08, B=0.1)
+    param = dict(PARAM, z=TWISTS[0])
+    write_param(weak / "init", param, extra)
+    run([nrginit], weak / "init")
+    for name, settings in dict(snapshot=dict(mpnrg="snapshot", resume="true"),
+                               psf=dict(mpnrg="psf", mpnrg_snapshot="../snapshot/ckpt", mpnrg_request="../../large.request", mpnrg_bins=2)).items():
+        write_param(weak / name, dict(param, **settings), extra)
+        shutil.copy(weak / "init" / "data", weak / name)
+        run([nrg] + (["--checkpoint-dir", "ckpt"] if name == "snapshot" else []), weak / name)
+    log = run([mpvertex, "--formalism", "matsubara", "--spins", "uudd", "--matsubara-nu=-1,0", weak / "psf" / "psf.h5"], weak)
     assert "vertex: bare + K1 + K2 + K2_prime + core for the spins up,up,down,down" in log, log
     print("mpnrg three stages: OK")
 
