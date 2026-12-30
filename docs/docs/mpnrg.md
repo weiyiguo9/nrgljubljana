@@ -92,7 +92,10 @@ which is the PSF without its disconnected part. Only $n_\sigma$ and the contacts
 average. The entries that differ from the PSF above are marked as [`connected`](hdf5-output.md#partial-spectral-functions-psfh5) in the file. The reason is the
 [grid](#frequency-grid): $S[A,C,B]$ contains $\langle C\rangle S[A,B](\varepsilon_1)\thinspace\delta(\varepsilon_2-\varepsilon_1)$. Each energy is divided
 between two grid points on its own, which assigns a part of this line to the cells beside it, whereas a program that reads the file can subtract
-$\langle C\rangle S[A,B]$ on the line only.
+$\langle C\rangle S[A,B]$ on the line only. In the calculation for the strong interaction in the
+[guide of `nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators),
+with 8 bins per decade, the part that remained violated the symmetry of $K_2$ in the $t$ channel between $\nu$ and $-\nu$ at half filling by $0.08\thinspace U$, where $K_2$ reaches
+$1.7\thinspace U$. Without the averages the violation is $10^{-7}\thinspace U$.
 The Green function of $A$ and $B$ is
 
 $$
