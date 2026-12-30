@@ -164,6 +164,13 @@ template<scalar S, typename Shells> class MultiPoint {
    struct Composites {
      std::vector<SlicedOperator<S>> AB, CD, BC;
    };
+   // The work of the parts of a batch as estimate() counts it. Each composite is calculated once for all functions that need it.
+   struct BatchWork {
+     std::vector<double> duals, AB, CD, BC;   // as in Batch
+     std::vector<std::vector<double>> traces; // [middle][tuple]: with F_BC, for all channels of four operators
+     std::map<Pair, double> three;            // as Batch::three_by_AB: the factors of A and B
+     std::map<std::size_t, double> own;       // [request]: the traces of one function
+   };
    // Factors with the row x1 and the column x3; for the right factor these are the transposed matrices
    struct Factors {
      SlicedMatrix<S> D, K1, K2;
@@ -1142,16 +1149,31 @@ template<scalar S, typename Shells> class MultiPoint {
      return sum;
    }
 
-   [[nodiscard]] MultiPointEstimate estimate(const std::vector<std::size_t> &indices, const std::size_t stride, const std::size_t group) const {
+   [[nodiscard]] MultiPointEstimate estimate(const std::vector<std::size_t> &indices, const std::size_t stride, const std::size_t group,
+                                             BatchWork *parts = nullptr) const {
      const auto batch = make_batch(indices, nullptr);
      const double tasks = double(options.threads);
      MultiPointEstimate e;
      e.stride = stride;
      e.group = group;
+     if (parts) {
+       *parts = {};
+       parts->duals.assign(batch.duals.size(), 0.0);
+       parts->AB.assign(batch.AB.size(), 0.0);
+       parts->CD.assign(batch.CD.size(), 0.0);
+       parts->BC.assign(batch.BC.size(), 0.0);
+       for (const auto &middle : batch.middles) parts->traces.emplace_back(middle.tuples.size(), 0.0);
+     }
+     const auto count = [&e](double *part, const double work) {
+       e.work += work;
+       if (part) *part += work;
+     };
+     const double dual_passes = stride < length ? 2 : 1;
      std::vector<double> dual_size(length, 0); // of all Y and Z of a shell
      std::vector<double> dual_step(length, 0); // matrices for the calculation of one Y or Z
      double dual_work = 0;
-     for (const auto &id : batch.duals)
+     for (const auto d : range0(batch.duals.size())) {
+       const auto &id = batch.duals[d];
        for (const auto n : range0(length)) {
          double step = 0;
          const double slices = double(dual_range(n, id).size()), previous = n ? double(dual_range(n - 1, id).size()) : 0;
@@ -1159,10 +1181,13 @@ template<scalar S, typename Shells> class MultiPoint {
            dual_size[n] += n + 1 < length ? bytes(slices * double(x1.kept * x2.kept)) : 0;
            step += 1.25 * bytes(previous * double(x1.active * x2.all));
            const auto t = transfer(id.second);
-           dual_work += previous * (id.first == Side::first ? backward_work(n, I, t, label, x1.active, x2.all) : backward_work(n, label, t, I, x2.all, x1.active));
+           const double work = previous * (id.first == Side::first ? backward_work(n, I, t, label, x1.active, x2.all) : backward_work(n, label, t, I, x2.all, x1.active));
+           dual_work += work;
+           if (parts) parts->duals[d] += dual_passes * work;
          });
          dual_step[n] = std::max(dual_step[n], step);
        }
+     }
      double results = 0, largest_result = 0, primitives = 0;
      for (const auto i : indices) {
        const auto size = std::pow(double(width), double(requests[i].names.size() - 1));
@@ -1175,7 +1200,35 @@ template<scalar S, typename Shells> class MultiPoint {
      double ends = 0; // duals at the ends of the segments
      if (stride < length)
        for (auto n = stride - 1; n + 1 < length; n += stride) ends += dual_size[n];
-     e.work = dual_work * (stride < length ? 2 : 1);
+     e.work = dual_work * dual_passes;
+     // shell_three(): the factors of A and B, where each matrix element of A is added to two slices, and the traces with C
+     for (const auto &group_of_AB : batch.three_by_AB) {
+       const auto &pair = group_of_AB.first;
+       const auto &tuples = group_of_AB.second;
+       const auto &A = pair.first, &B = pair.second;
+       double *factors = parts ? &parts->three[pair] : nullptr;
+       for (const auto n : range0(length)) {
+         const auto local = local_ranges(n, Side::first, A);
+         const auto Y = dual_range(n, {Side::first, A});
+         const double slices_D = double(local.DX.size()), slices_K = double(hull(local.KD, Y).size()), slices_KK = double(local.KD.size());
+         std::vector<double> slices_Z;
+         for (const auto &t : tuples) slices_Z.push_back(double(dual_range(n, {Side::last, t.names.back()}).size()));
+         for_blocks(n, algebra.conjugate(pair.t), [&](const Invar &I, const Sector &x1, const Sector &x3, const Invar &x3_label) {
+           if (!x1.active) return;
+           const double k1 = double(x1.kept), d1 = double(x1.active - x1.kept), k3 = double(x3.kept), d3 = double(x3.discarded());
+           for (const auto &x2_label : algebra.kets(transfer(A), I)) {
+             const auto *x2 = find(bases[n], x2_label);
+             if (!x2 || algebra.product(I, x2_label, x3_label, transfer(A), transfer(B), pair.t) == 0.0) continue;
+             const double k2 = double(x2->kept), d2 = double(x2->discarded());
+             count(factors, 2 * product_work<S>(d1, double(x2->all), double(x3.all)) + 2 * product_work<S>(k1, d2, d3 + k3)
+                               + double(Y.size()) * product_work<S>(k1, k2, d3));
+           }
+           for (const auto i : range0(tuples.size()))
+             count(parts ? &parts->own[tuples[i].index] : nullptr, 2 * product_work<S>(d1 * double(x3.all), 1, slices_D) + 2 * product_work<S>(k1 * d3, 1, slices_K)
+                                                                      + product_work<S>(slices_Z[i], k1 * k3, slices_KK));
+         });
+       }
+     }
      std::vector<double> F_size(length, 0);
      for (const auto n : range0(length)) {
        const auto &basis = bases[n];
@@ -1190,6 +1243,7 @@ template<scalar S, typename Shells> class MultiPoint {
          };
          std::vector<Sizes> left, right;
          const auto factors = [&](const Pair &p, const Side side, std::vector<Sizes> &sizes) {
+           double *part = parts ? &(side == Side::first ? parts->AB : parts->CD)[sizes.size()] : nullptr;
            const auto &name = side == Side::first ? p.first : p.second;
            const auto local = local_ranges(n, side, name);
            const auto F = n ? composite_range(n - 1, side, name) : Range{}, dual = dual_range(n, {side, name}), next = composite_range(n, side, name);
@@ -1205,8 +1259,8 @@ template<scalar S, typename Shells> class MultiPoint {
              by_x1[I] += size_D + size_K1 + bytes(double(x1.kept * x3.discarded() * s.K2.size()))
                 + bytes(double(x1.active * x3.all * F.size())) * std::min(1.0, 2 * tasks / double(batch.AB.size() + batch.CD.size()));
              if (n + 1 < length) F_size[n] += bytes(double(x1.kept * x3.kept * next.size()));
-             e.work += double(F.size()) * (side == Side::first ? forward_work(n, I, p.t, label, x1.active, x3.all) : forward_work(n, label, p.t, I, x3.all, x1.active));
-             e.work += product_work<S>(double((side == Side::first ? F.size() : 0) + dual.size()) * double(x1.kept), double(x1.kept), double(x3.discarded()));
+             count(part, double(F.size()) * (side == Side::first ? forward_work(n, I, p.t, label, x1.active, x3.all) : forward_work(n, label, p.t, I, x3.all, x1.active)));
+             count(part, product_work<S>(double((side == Side::first ? F.size() : 0) + dual.size()) * double(x1.kept), double(x1.kept), double(x3.discarded())));
            });
          };
          for (const auto &p : batch.AB) factors(p, Side::first, left);
@@ -1215,9 +1269,10 @@ template<scalar S, typename Shells> class MultiPoint {
          pairs += 2 * largest_factor * tasks;
          for (const auto &t : batch.four) {
            const auto &L = left[t.left], &R = right[t.right];
+           double *part = parts ? &parts->own[t.index] : nullptr;
            for_blocks(n, algebra.conjugate(t.channel), [&](const Invar &, const Sector &x1, const Sector &x3) {
-             e.work += 2 * product_work<S>(double(L.D.size()), double((x1.active - x1.kept) * x3.all), double(R.D.size()))
-                + 2 * product_work<S>(1, double(x1.kept * x3.discarded()), double(L.K1.size() * R.K1.size() + L.K2.size() * R.K2.size()));
+             count(part, 2 * product_work<S>(double(L.D.size()), double((x1.active - x1.kept) * x3.all), double(R.D.size()))
+                            + 2 * product_work<S>(1, double(x1.kept * x3.discarded()), double(L.K1.size() * R.K1.size() + L.K2.size() * R.K2.size())));
            });
          }
          double current = 0; // of the pairs in memory at the same time
@@ -1232,9 +1287,11 @@ template<scalar S, typename Shells> class MultiPoint {
                blocks += size;
                largest = std::max(largest, size);
                if (n + 1 < length) F_size[n] += bytes(double(x2.kept * x3.kept * next.size()));
-               e.work += double(F.size()) * forward_work(n, x2_label, p.t, I, x2.all, x3.all);
+               count(parts ? &parts->BC[b] : nullptr, double(F.size()) * forward_work(n, x2_label, p.t, I, x2.all, x3.all));
              });
-             for (const auto &t : batch.middles[m].tuples) {
+             for (const auto j : range0(batch.middles[m].tuples.size())) {
+               const auto &t = batch.middles[m].tuples[j];
+               double *part = parts ? &parts->traces[m][j] : nullptr;
                const auto local_A = local_ranges(n, Side::first, t.A), local_D = local_ranges(n, Side::last, t.D);
                const auto Y = dual_range(n, {Side::first, t.A}), Z = dual_range(n, {Side::last, t.D});
                scratch += bytes(double(F.size()) * double(hull(local_A.all(), Y).size() * local_D.all().size() + local_A.KD.size() * Z.size()));
@@ -1243,10 +1300,10 @@ template<scalar S, typename Shells> class MultiPoint {
                    const auto *x3 = find(basis, x3_label);
                    if (!x3 || algebra.product(I, x2_label, x3_label, transfer(t.A), p.t, algebra.conjugate(transfer(t.D))) == 0.0) continue;
                    const double rows = double(x1.kept) * double(F.size());
-                   e.work += product_work<S>(rows * double(Y.size()), double(x2.kept), double(local_D.KD.size()))
-                      + product_work<S>(rows * double(local_A.KD.size()), double(x2.discarded()), double(local_D.KD.size()))
-                      + product_work<S>(rows * double(local_A.KD.size()), double(x3->kept), double(Z.size()) + double(x2.discarded()))
-                      + product_work<S>(double((x1.active - x1.kept) * F.size() * local_A.DX.size()), double(x2.all), double(local_D.DX.size()));
+                   count(part, product_work<S>(rows * double(Y.size()), double(x2.kept), double(local_D.KD.size()))
+                                  + product_work<S>(rows * double(local_A.KD.size()), double(x2.discarded()), double(local_D.KD.size()))
+                                  + product_work<S>(rows * double(local_A.KD.size()), double(x3->kept), double(Z.size()) + double(x2.discarded()))
+                                  + product_work<S>(double((x1.active - x1.kept) * F.size() * local_A.DX.size()), double(x2.all), double(local_D.DX.size())));
                  }
                });
              }
@@ -1315,41 +1372,69 @@ template<scalar S, typename Shells> class MultiPoint {
      MultiPointTimes::measure(times.primitives, [&] { prepare(); });
    }
 
-   // Distributes the requests over 'parts' MPI ranks. The time is dominated by the traces of the single functions, but the composites F_AB,
-   // F_BC, F_CD, Y_A and Z_D are calculated by each rank which needs them, so that functions that share them belong together. The costs
-   // are rough relative values from a profile of a small calculation (in units of the traces of one PSF of four operators); they decide only
-   // about the balance, not about the results. The parts are filled one after the other, each with the functions that add the fewest new
-   // composites. The result depends only on the requests, so that all ranks find the same one.
+   // Functions that are known to vanish without a calculation
+   [[nodiscard]] bool vanishes(const std::size_t k) const {
+     const auto &[names, channel] = requests[k];
+     return ranges::any_of(names, [this](const auto &name) { return operators.at(name).empty(); }) || !has_channel(names, channel);
+   }
+
+   // Distributes the requests over 'parts' MPI ranks, such that the ranks have about the same work. The work is that of estimate(): the
+   // traces of each function, and the composites F_AB, F_BC, F_CD, Y_A and Z_D, which each rank that needs them calculates once for all its
+   // functions. The parts are filled one after the other, each with the functions that need the least work for new composites, so
+   // that functions that share composites stay together. The division decides only about the balance, not about the results.
    [[nodiscard]] std::vector<std::vector<std::size_t>> partition(const std::size_t parts) const {
-     constexpr double four = 0.4, three = 0.15, side_pair = 0.33, middle_pair = 0.28, dual = 0.5, middle_traces = 0.6;
-     // Composites are identified by their kind, operators and channel.
-     std::map<std::tuple<int, OperatorTuple, Transfer>, std::size_t> ids;
-     std::vector<double> shared; // cost of each composite
+     std::vector<std::vector<std::size_t>> result(parts);
+     std::vector<std::size_t> indices;
+     for (const auto k : sorted_requests()) (vanishes(k) ? result.front() : indices).push_back(k);
+     if (indices.empty()) return result;
+     const auto batch = make_batch(indices, nullptr);
+     BatchWork work;
+     (void)estimate(indices, length, 1, &work);
+     // The composites, numbered in the order duals, F_AB, F_CD, F_BC of each pair B and C, traces with F_BC, factors of three operators
+     std::vector<double> shared = work.duals;
+     const auto first_AB = shared.size();
+     shared.insert(shared.end(), work.AB.begin(), work.AB.end());
+     const auto first_CD = shared.size();
+     shared.insert(shared.end(), work.CD.begin(), work.CD.end());
+     const auto first_BC = shared.size();
+     std::vector<std::size_t> first_traces;
+     for (const auto &middle : batch.middles) {
+       double sum = 0;
+       for (const auto b : middle.BC) sum += work.BC[b];
+       shared.push_back(sum);
+     }
+     for (const auto m : range0(batch.middles.size())) {
+       first_traces.push_back(shared.size());
+       shared.insert(shared.end(), work.traces[m].begin(), work.traces[m].end());
+     }
+     std::map<Pair, std::size_t> three;
+     for (const auto &pair : batch.three_by_AB | ranges::views::keys) {
+       three.emplace(pair, shared.size());
+       shared.push_back(work.three.at(pair));
+     }
      struct Item {
        std::size_t request;
        double own;
        std::vector<std::size_t> needs;
      };
      std::vector<Item> items;
-     for (const auto k : sorted_requests()) {
-       const auto &[names, channel] = requests[k];
-       Item item{k, names.size() == 4 ? four : three, {}};
-       const auto need = [&](const int kind, OperatorTuple operators_of_composite, const Transfer &t, const double cost) {
-         const auto [it, inserted] = ids.try_emplace({kind, std::move(operators_of_composite), t}, shared.size());
-         if (inserted) shared.push_back(cost);
-         item.needs.push_back(it->second);
+     const auto item = [&](const Tuple &t) -> Item & {
+       const auto dual = [&](const Side side, const OperatorId &name) {
+         return static_cast<std::size_t>(ranges::find(batch.duals, DualId{side, name}) - batch.duals.begin());
        };
-       need(0, {names.front()}, {}, dual);
-       need(1, {names.back()}, {}, dual);
-       if (names.size() == 4) {
-         need(2, {names[0], names[1]}, channel, side_pair);
-         need(3, {names[2], names[3]}, channel, side_pair);
-         need(4, {names[1], names[2]}, {}, middle_pair);
-         need(5, names, {}, middle_traces); // done once for all channels
-       }
-       items.push_back(std::move(item));
+       const auto own = work.own.find(t.index);
+       // At least one operation, so that functions without estimated work are divided by their number
+       return items.emplace_back(Item{t.index, 1.0 + (own == work.own.end() ? 0.0 : own->second), {dual(Side::first, t.names.front()), dual(Side::last, t.names.back())}});
+     };
+     for (const auto &t : batch.three) item(t).needs.push_back(three.at({t.names[0], t.names[1], t.channel}));
+     std::map<std::pair<OperatorId, OperatorId>, std::size_t> middle_index; // as in make_batch()
+     for (const auto &t : batch.four) {
+       const auto m = middle_index.try_emplace({t.names[1], t.names[2]}, middle_index.size()).first->second;
+       const auto &tuples = batch.middles[m].tuples;
+       const auto j = static_cast<std::size_t>(ranges::find_if(tuples, [&t](const auto &x) { return x.A == t.names[0] && x.D == t.names[3]; }) - tuples.begin());
+       auto &needs = item(t).needs;
+       needs.insert(needs.end(), {first_AB + t.left, first_CD + t.right, first_BC + m, first_traces[m] + j});
      }
-     std::vector<std::vector<std::size_t>> result(parts);
      std::vector<bool> assigned(items.size());
      std::size_t left = items.size();
      for (std::size_t part = 0; part < parts && left; part++) {
@@ -1381,7 +1466,7 @@ template<scalar S, typename Shells> class MultiPoint {
            }
          }
          const double added = items[best].own + best_new;
-         if (part + 1 < parts && !result[part].empty() && load + 0.5 * added > target) break;
+         if (part + 1 < parts && load > 0 && load + 0.5 * added > target) break;
          assigned[best] = true;
          left--;
          load += added;
@@ -1390,6 +1475,16 @@ template<scalar S, typename Shells> class MultiPoint {
        }
      }
      return result;
+   }
+
+   // Estimated floating-point operations for the requests listed in 'wanted', as one rank calculates them
+   [[nodiscard]] double work(const std::vector<std::size_t> &wanted) const {
+     std::vector<std::size_t> indices;
+     for (const auto k : wanted)
+       if (!vanishes(k)) indices.push_back(k);
+     if (indices.empty()) return 0.0;
+     sort_requests(indices);
+     return estimate(indices, length, 1).work;
    }
 
    // Calls sink(index, entry) for each request, in an arbitrary order. The entries do not contain the energies of the bins.
@@ -1403,11 +1498,9 @@ template<scalar S, typename Shells> class MultiPoint {
    void run(const std::vector<std::size_t> &wanted, const std::function<void(std::size_t, PsfEntry)> &sink) const {
      std::vector<std::size_t> indices;
      for (const auto k : wanted) {
-       const auto &[names, channel] = requests[k];
-       const bool vanishes = ranges::any_of(names, [this](const auto &name) { return operators.at(name).empty(); });
        std::vector<S> none;
-       if (vanishes || !has_channel(names, channel))
-         sink(k, entry(names, none));
+       if (vanishes(k))
+         sink(k, entry(requests[k].names, none));
        else
          indices.push_back(k);
      }

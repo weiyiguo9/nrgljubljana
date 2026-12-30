@@ -268,13 +268,24 @@ void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed,
   const auto start = std::chrono::steady_clock::now();
   std::size_t own = 0;
   double seconds = 0; // of this rank, without the wait for the others
+  std::optional<MultiPoint<S, Shells>> engine;
+  std::vector<std::vector<std::size_t>> parts; // [rank]: positions in 'missing'. Rank 0 decides, so that all ranks agree.
+  std::vector<double> work;                    // [rank]: estimated operations
   ranks.collective([&] {
-    if (ranks.root() && root_work) root_work();
+    if (ranks.root() && root_work && !ranks.parallel()) root_work();
     if (missing.empty()) return;
     std::vector<CoupledTuple> wanted;
     for (const auto i : missing) wanted.push_back(tuples[i]);
-    const MultiPoint<S, Shells> engine(snapshot, diag_seed, factors, wanted, Sym, SliceGrid(*grid, zero_tol),
-                                            {.threads = threads, .memory = memory, .verbose = ranks.root()});
+    engine.emplace(snapshot, diag_seed, factors, std::move(wanted), Sym, SliceGrid(*grid, zero_tol),
+                   MultiPointOptions{.threads = threads, .memory = memory, .verbose = ranks.root()});
+    if (!ranks.parallel() || !ranks.root()) return;
+    parts = engine->partition(static_cast<std::size_t>(ranks.size()));
+    for (const auto &part : parts) work.push_back(engine->work(part));
+  });
+  ranks.broadcast(parts);
+  ranks.collective([&] {
+    if (ranks.root() && root_work && ranks.parallel()) root_work();
+    if (!engine) return;
     const EntrySink computed = [&](const std::size_t j, PsfEntry e) {
       const auto i = missing[j];
       if (store)
@@ -283,18 +294,21 @@ void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed,
         selected_sink(i, std::move(e));
     };
     if (ranks.parallel()) {
-      const auto part = engine.partition(static_cast<std::size_t>(ranks.size()))[static_cast<std::size_t>(ranks.rank())];
+      const auto &part = parts.at(static_cast<std::size_t>(ranks.rank()));
       own = part.size();
-      engine.run(part, computed);
+      engine->run(part, computed);
     } else
-      engine.run(computed);
+      engine->run(computed);
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   });
+  engine.reset();
   if (ranks.parallel()) {
     const auto times = ranks.gather(seconds);
     const auto numbers = ranks.gather(own);
     if (!ranks.root()) return;
-    for (const auto r : range0(times.size())) fmt::print("mpnrg: MPI rank {}: {} functions of three and four operators, {:.1f} s\n", r, numbers[r], times[r]);
+    for (const auto r : range0(times.size()))
+      fmt::print("mpnrg: MPI rank {}: {} functions of three and four operators, {:.2g} floating-point operations, {:.1f} s\n", r, numbers[r],
+                 r < work.size() ? work[r] : 0.0, times[r]);
   }
   if (!store) return; // passed on above
   // In the order of a serial run without a store: sums of several functions depend on the order of their terms at rounding.
