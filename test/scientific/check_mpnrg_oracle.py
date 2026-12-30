@@ -320,7 +320,9 @@ class Reference(unittest.TestCase):
             loaded, grid, psf = read_reference(path)
             self.assertEqual(grid, GRID)
             for p, operators in enumerate(tuples):
-                np.testing.assert_array_equal(binned_psf(loaded, operators, grid).values, psf[operators])
+                # Not bitwise: the arrays read from the file can be laid out differently in memory, and the rounding of some BLAS
+                # libraries depends on it (2e-18 with OpenBLAS on x86-64).
+                np.testing.assert_allclose(binned_psf(loaded, operators, grid).values, psf[operators], rtol=0, atol=1e-14)
                 with np.load(path) as data:
                     parts = [data[key] for key in data.files if key.startswith(f"sector{p}/")]
                 np.testing.assert_allclose(sum(parts), psf[operators], atol=1e-14)

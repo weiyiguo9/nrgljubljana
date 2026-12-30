@@ -220,7 +220,8 @@ TYPED_TEST(MpnrgTransfer, truncated_chain) {
     threaded.advance(all, substruct); // with application OpenMP: one task for each block
     for (const auto &[id, op] : seed.operators) {
       ASSERT_EQ(threaded.at(id).blocks().size(), replay.at(id).blocks().size()) << id;
-      EXPECT_EQ(max_abs(threaded.at(id) - replay.at(id)), 0.0) << id;
+      // In the tasks BLAS has one thread. Without tasks it has its own threads, and MKL then rounds differently (6e-17 with two threads).
+      EXPECT_LE(max_abs(threaded.at(id) - replay.at(id)), 1e-14) << id;
     }
     const auto cut = [&replay, &diag = all](const OperatorId &id) { return kept_block(replay.at(id), diag); };
     solver_d = chain.sym->recalc_doublet(kept, substruct, solver_d);
