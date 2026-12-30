@@ -239,6 +239,11 @@ the results is proportional to the number of functions and to the third power of
 [below](#mpi-ranks), with 32 ranks and the same request for both, the run for 1136 states in 492 multiplets took 36 s with `QS` and 93 s with `QSZ`, and that for
 568 states in 254 multiplets 18 s and 36 s. The states were selected with `keepenergy`, so that both symmetry types keep the same ones.
 
+For a vertex at low temperature (`QS`, $\Lambda=4$, 18 shells, `keep=450` multiplets, the 277 functions of one spin component), one $z$ took 110 s, 500 s and 2600 s for 4, 8 and 16 bins per decade
+with 4 ranks of 8 threads on that cluster, and 160 s and 1700 s for `keep=300` and 700 with 8 bins. Each rank estimated $2.7\cdot10^{13}$ operations and 3.7 GB for 8 bins, and $1.7\cdot10^{14}$ operations and
+10 GB for 16. `psf.h5` has 0.4 GB, 1.0 GB and 6 GB. Four such runs, for four values of $z$, fit side by side on one node of 128 cores. The
+[results](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators) needed 16 bins.
+
 To reduce the cost, use `symtype=QS` if there is no magnetic field, and reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
 than 4 per decade can be necessary, and at low temperatures the vertex needs a large `keep`, see the
 [example](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators). Compare the results for two values.

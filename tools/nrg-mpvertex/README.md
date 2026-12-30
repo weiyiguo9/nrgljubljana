@@ -378,7 +378,7 @@ On real frequencies the time for one PSF of four operators is proportional to $N
 as above, for the real frequencies. Complex matrices are expected to take two to three times as long. The time is expected to increase linearly with the number of transfer frequencies, and with a power of `mpnrg_bins` between 2
 (the second term, for many frequencies) and 3 (the first). The memory is that of one PSF, of the output and of the
 tables of the responses, about 16 bytes times $F$ and the number of grid points for each energy axis of up to 256 points per thread. For 384 PSFs with $N\le65\thinspace000$ (`keep=100`, 4 bins per decade) and $41\times41\times1$ frequencies the
-program took 7 s for both formalisms with `-j 3`, on an Apple M4 that was busy with other work, and needed 0.16 GB. Larger files have not been measured. Exact energies take much longer than
+program took 7 s for both formalisms with `-j 3`, on an Apple M4 that was busy with other work, and needed 0.16 GB. Times for larger files are given below. Exact energies take much longer than
 bins, because the number of different energies is larger; use few frequencies.
 
 The self-energy on real frequencies was compared with an independent calculation, the case `02-qsz` of
@@ -390,10 +390,52 @@ $1\cdot10^{-3}$ and $5\cdot10^{-3}$ between 0.5 and the end of the mesh at 2; $\
 `--sigma 0.3` the self-energy changes by up to 0.2 of its largest value, so that the two calculations agree much better than either is converged in the width. The reference
 counts the level energies as interaction: its self-energy is $\Sigma_\sigma+\delta-U/2\pm B/2$.
 
-On real frequencies, $K_2$, $K_2'$ and the core have been tested with exact energies only, see [Tests](#tests). With broadening they have not been converged in `--sigma`, `--gamma`, `keep`,
-`mpnrg_bins` and the number of $z$, and have not been compared with published results. For the low-temperature example below with `keep=300`, 4 bins per decade and two values of $z$,
-$2\Gamma^{1222}_{\uparrow\uparrow\downarrow\downarrow}/U$ at zero frequencies is 6.47, and the Matsubara vertex at $\nu,\nu'=\pm\pi T$ is $6.04\thinspace U$ on average. The fluctuation-dissipation relations of the
-vertex at $\omega=0$ (Lihm et al., Eqs. 147a–c) are violated there by $0.04\thinspace U$, $0.37\thinspace U$ and $0.07\thinspace U$, where their left-hand sides reach $4.4\thinspace U$, $1.1\thinspace U$ and $0.8\thinspace U$.
+On real frequencies, $K_2$, $K_2'$ and the core are tested with exact energies, see [Tests](#tests). With broadening, the vertex was calculated for the two cases of
+Lihm et al., Sec. V: the symmetric Anderson model in a flat band of half-width 1, with `symtype=QS`, $\Lambda=4$, $z=0.25$, 0.5, 0.75 and 1, and the default widths and frequencies
+($41\times41$ values of $\nu$ and $\nu'$ up to $10\thinspace T$, $\omega=0$). For the strong interaction, $U=0.2$, $\Gamma=0.04$ and $T=10^{-4}$, with 18 shells:
+
+| `keep` | `mpnrg_bins` | $z$ | Matsubara vertex at $\nu,\nu'=\pm\pi T$ | $2\Gamma^{1222}$ at zero frequencies | $Z$ | Asymmetry |
+| --- | --- | --- | --- | --- | --- | --- |
+| 300 | 8 | 4 | 1.559 | 1.628 | 0.350 | 0.060 |
+| 450 | 4 | 4 | 1.363 | 1.431 | 0.333 | 0.22 |
+| 450 | 8 | 4 | 1.564 | 1.633 | 0.350 | 0.060 |
+| 700 | 8 | 4 | 1.562 | 1.631 | 0.350 | 0.060 |
+| 450 | 16 | 1 | 1.603 | 1.671 | 0.355 | 0.015 |
+| 450 | 16 | 2 | 1.610 | 1.679 | 0.354 | 0.016 |
+| 450 | 16 | 4 | 1.608 | 1.677 | 0.354 | 0.017 |
+
+The vertices are $\Gamma_{\uparrow\uparrow\downarrow\downarrow}/U$, the Matsubara vertex is the average of the four points, and $Z$ is from $\Sigma_S$ at $\nu=\pi T$. With one and two values of $z$, the last ones
+were used. At half filling and for real matrices, $\Gamma^{k}(\nu,\nu')=(-1)^{1+k_1+k_2+k_3+k_4}\thinspace\Gamma^{k}(-\nu,-\nu')^*$ at $\omega=0$. The last column is the largest violation of
+this relation for $k=1222$ on these frequencies, divided by $U$; the component varies by $0.11\thinspace U$ to $0.13\thinspace U$ there.
+
+- `keep=300` multiplets are enough: up to 700 the vertex changes by 0.3%.
+- Eight bins per decade are not enough. From 8 to 16 bins the vertex increases by 3%, a fifth of the change from 4 to 8, and the asymmetry decreases by a factor of 3.6 for each doubling.
+  It is an error of the bins, see below. Lihm et al. also used 16 bins per decade for this case.
+- The Keldysh vertex at zero frequencies is linear in $\sigma^2$: 1.638, 1.677 and 1.731 for `--sigma` 0.2, 0.3 and 0.4 with 16 bins. The limit of zero width, 1.607, agrees with the
+  Matsubara vertex, 1.608; with 8 bins they are 1.561 and 1.564. Lihm et al. show the same dependence in their Fig. 23. With `--gamma` 0.25 and 1 the vertex is 1.679 and 1.676.
+- The fluctuation-dissipation relations of the vertex at $\omega=0$ (Eqs. 147a–c) are violated by at most $0.005\thinspace U$, $0.021\thinspace U$ and $0.001\thinspace U$ with 16 bins, where their
+  left-hand sides reach $0.86\thinspace U$, $0.19\thinspace U$ and $0.003\thinspace U$. The second violation depends on $\gamma$: it is $0.010\thinspace U$ for `--gamma 0.25` and $0.087\thinspace U$ for `--gamma 1`.
+- For a band of infinite width and $T=0$, the susceptibilities of the Bethe ansatz (in the form of [Zlatić and Horvatić](https://doi.org/10.1103/PhysRevB.28.6904)) give
+  $\Gamma_{\uparrow\downarrow}(0)=1.583\thinspace U$, $Z=0.364$ and $Z\thinspace\Gamma_{\uparrow\downarrow}/(\pi\Gamma)=0.918$ for $U/(\pi\Gamma)=1.59$. The calculation with 16 bins has $1.608\thinspace U$, 0.354 and 0.907.
+  A part of the difference is the width of the band: for $U=0.02$, $\Gamma=0.004$ and $T=10^{-5}$ (21 shells, 8 bins) the Matsubara vertex is $1.530\thinspace U$ and $Z$ is 0.358, instead of
+  $1.564\thinspace U$ and 0.350 with 8 bins above, and for $T=10^{-6}$ (24 shells) they are $1.524\thinspace U$ and 0.357. With the change from 8 to 16 bins of the table added, the wide band gives
+  $1.57\thinspace U$ and 0.362. Lihm et al. give $1.6\thinspace U$ and $Z=0.36$ from the energy levels of NRG.
+
+For the weak interaction, $U=0.05$, $\Gamma=0.1$ and $T=10^{-3}$, with 15 shells, `keep=450` and 8 bins, the Matsubara vertex is $1.0052\thinspace U$ and $2\Gamma^{1222}$ at zero frequencies is
+$1.0057\thinspace U$, or $1.0051\thinspace U$ in the limit of zero width. The Bethe ansatz gives $1.0050\thinspace U$. $Z$ is 0.9855 (0.9867) and $Z\thinspace\Gamma_{\uparrow\downarrow}/(\pi\Gamma)$ is 0.1577 (0.1578). The three relations
+are violated by $0.0008\thinspace U$, $0.0026\thinspace U$ and $0.0002\thinspace U$, where their left-hand sides reach $0.5\thinspace U$, $0.028\thinspace U$ and $0.0002\thinspace U$, and the asymmetry is $0.0008\thinspace U$.
+
+The strong interaction was also evaluated on $129\times129$ real frequencies up to $U$ and on $101\times101$ up to the Kondo temperature, $5\cdot10^{-3}=50\thinspace T$, with 16 bins.
+The components have the structures of Figs. 17 and 18 of Lihm et al., with $\lvert\Gamma^k-\Gamma^k_{\text{bare}}\rvert$ up to $25\thinspace U$. On the line $\nu'=\nu$, the Matsubara vertex and the imaginary parts
+of the causal vertex and of $2\Gamma^{1222}$ follow the Fermi liquid, Eq. (146), with the parameters of the Bethe ansatz within $0.05\thinspace U$ up to the Kondo temperature. On the line $\nu'=-\nu$ they
+leave it above a quarter of the Kondo temperature. The asymmetry grows with the frequencies: for $k=1222$ it is at most
+$0.076\thinspace U$ up to the Kondo temperature and $0.20\thinspace U$ up to $U$, where the component reaches $0.7\thinspace U$ and $7\thinspace U$. With 8 bins it is $0.29\thinspace U$ and $0.63\thinspace U$. It is most visible in the real part of $2\Gamma^{1222}$:
+on the line $\nu'=\nu$ this is $1.91\thinspace U$ and $1.79\thinspace U$ at the Kondo temperature below and above zero with 16 bins, and $2.08\thinspace U$ and $1.55\thinspace U$ with 8. These evaluations took
+23 min and 15 min with `-j 64`.
+
+The PSFs of the strong interaction took, for one $z$ with 4 MPI ranks of 8 threads on a node with two AMD EPYC 7742 (128 cores; the four $z$ ran side by side), 110 s, 500 s and 2600 s for
+4, 8 and 16 bins per decade with `keep=450`, and 160 s and 1700 s for `keep=300` and 700 with 8 bins. The files have 0.4 GB, 1.0 GB and 6 GB for each $z$. For the four files and the default
+frequencies, `nrg-mpvertex -j 32` took 26 s, 123 s and 718 s and needed up to 0.4 GB.
 
 The error from the bins decreases with the square of the distance of the grid points if each energy is distributed on its own. If $\varepsilon_2$ is instead the sum of the grid points of
 $\varepsilon_1$ and $\varepsilon_2-\varepsilon_1$, distributed between grid points once more, it is displaced by the distance of the grid points at $\varepsilon_1$. The order is the same only if
