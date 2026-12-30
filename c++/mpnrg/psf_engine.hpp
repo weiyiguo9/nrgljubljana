@@ -279,8 +279,7 @@ void calculate_multi_point(const Shells &snapshot, const DiagInfo<S> &diag_seed,
     engine.emplace(snapshot, diag_seed, factors, std::move(wanted), Sym, SliceGrid(*grid, zero_tol),
                    MultiPointOptions{.threads = threads, .memory = memory, .verbose = ranks.root()});
     if (!ranks.parallel() || !ranks.root()) return;
-    parts = engine->partition(static_cast<std::size_t>(ranks.size()));
-    for (const auto &part : parts) work.push_back(engine->work(part));
+    parts = engine->partition(static_cast<std::size_t>(ranks.size()), &work);
   });
   ranks.broadcast(parts);
   ranks.collective([&] {

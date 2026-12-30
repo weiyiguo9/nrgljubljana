@@ -43,6 +43,7 @@
 #include <complex>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -193,6 +194,11 @@ template<scalar S, typename Shells> class MultiPoint {
    std::size_t length;                                          // number of shells
    std::vector<Basis> bases;                                    // [shell], of all shells
    std::vector<std::map<OperatorId, TransferOperator<S>>> kept; // [shell]: primitive operators between the kept states before this shell
+   struct SliceRanges {
+     std::vector<LocalRanges> local;     // [shell]
+     std::vector<Range> dual, composite; // [shell]
+   };
+   std::map<Transfer, SliceRanges> slice_ranges; // by the shift between the two subspaces; the estimates ask for them very often
    std::size_t width;                                           // number of slices
   mutable MultiPointTimes times;                               // updated outside of the parallel loops
 
@@ -272,6 +278,20 @@ template<scalar S, typename Shells> class MultiPoint {
        });
        for (auto &[name, op] : next) kept[n + 1].emplace(name, std::move(op));
      }
+     for (const auto &name : needed | ranges::views::keys)
+       for (const auto side : {Side::first, Side::last}) {
+         const auto [it, is_new] = slice_ranges.try_emplace(shift({side, name}));
+         if (!is_new) continue;
+         auto &r = it->second;
+         for (const auto n : range0(length)) r.local.push_back(find_local_ranges(n, it->first));
+         for (const auto n : range0(length)) {
+           Range dual, composite;
+           for (std::size_t m = n + 1; m < length; m++) dual = hull(dual, r.local[m].all());
+           for (std::size_t m = 0; m <= n; m++) composite = hull(composite, r.local[m].KD);
+           r.dual.push_back(dual);
+           r.composite.push_back(composite);
+         }
+       }
    }
 
    // f(I1, x1, x2) or f(I1, x1, x2, I2) for all pairs of subspaces with I2 = I1 + shift
@@ -292,7 +312,7 @@ template<scalar S, typename Shells> class MultiPoint {
    // Ranges of slices
 
    // x2 = x1 + shift
-   [[nodiscard]] LocalRanges local_ranges(const std::size_t n, const Transfer shift) const {
+   [[nodiscard]] LocalRanges find_local_ranges(const std::size_t n, const Transfer shift) const {
      LocalRanges r;
      for_blocks(n, shift, [&](const Invar &, const Sector &x1, const Sector &x2) {
        if (x1.kept && x2.discarded()) r.KD = hull(r.KD, grid.range(x2.E[x2.kept] - x1.E[x1.kept - 1], x2.E.back() - x1.E.front()));
@@ -301,20 +321,15 @@ template<scalar S, typename Shells> class MultiPoint {
      return r;
    }
    [[nodiscard]] Transfer shift(const DualId &id) const { return id.first == Side::first ? algebra.conjugate(transfer(id.second)) : transfer(id.second); }
-   [[nodiscard]] LocalRanges local_ranges(const std::size_t n, const Side side, const OperatorId &name) const {
-     return local_ranges(n, shift({side, name}));
+   // The following three are tabulated by prepare() for the operators of the requests.
+   [[nodiscard]] const LocalRanges &local_ranges(const std::size_t n, const Side side, const OperatorId &name) const {
+     return slice_ranges.at(shift({side, name})).local[n];
    }
-   // Of Y or Z between the kept states of shell n
-   [[nodiscard]] Range dual_range(const std::size_t n, const DualId &id) const {
-     Range r;
-     for (std::size_t m = n + 1; m < length; m++) r = hull(r, local_ranges(m, shift(id)).all());
-     return r;
-   }
-   // Of F between the kept states of shell n; 'side' and 'name' describe the sliced operator
+   // Of Y or Z between the kept states of shell n: the hull of the local ranges of the later shells
+   [[nodiscard]] Range dual_range(const std::size_t n, const DualId &id) const { return slice_ranges.at(shift(id)).dual[n]; }
+   // Of F between the kept states of shell n: the hull of the ranges KD up to this shell. 'side' and 'name' describe the sliced operator.
    [[nodiscard]] Range composite_range(const std::size_t n, const Side side, const OperatorId &name) const {
-     Range r;
-     for (std::size_t m = 0; m <= n; m++) r = hull(r, local_ranges(m, side, name).KD);
-     return r;
+     return slice_ranges.at(shift({side, name})).composite[n];
    }
 
    // Current shell
@@ -1201,7 +1216,10 @@ template<scalar S, typename Shells> class MultiPoint {
      if (stride < length)
        for (auto n = stride - 1; n + 1 < length; n += stride) ends += dual_size[n];
      e.work = dual_work * dual_passes;
-     // shell_three(): the factors of A and B, where each matrix element of A is added to two slices, and the traces with C
+     // shell_three(): the factors of A and B, where each matrix element of A is added to two slices, and the traces with C. Most of it is
+     // loops over single matrix elements, which took three times as long for each operation as the matrix products of the functions of
+     // four operators (keep=300, 4 bins per decade, AMD EPYC 7742 with MKL): counted as such, so that the work is a measure of the time.
+     const double element_loops = 3.0;
      for (const auto &group_of_AB : batch.three_by_AB) {
        const auto &pair = group_of_AB.first;
        const auto &tuples = group_of_AB.second;
@@ -1220,12 +1238,13 @@ template<scalar S, typename Shells> class MultiPoint {
              const auto *x2 = find(bases[n], x2_label);
              if (!x2 || algebra.product(I, x2_label, x3_label, transfer(A), transfer(B), pair.t) == 0.0) continue;
              const double k2 = double(x2->kept), d2 = double(x2->discarded());
-             count(factors, 2 * product_work<S>(d1, double(x2->all), double(x3.all)) + 2 * product_work<S>(k1, d2, d3 + k3)
-                               + double(Y.size()) * product_work<S>(k1, k2, d3));
+             count(factors, element_loops * (2 * product_work<S>(d1, double(x2->all), double(x3.all)) + 2 * product_work<S>(k1, d2, d3 + k3)
+                                               + double(Y.size()) * product_work<S>(k1, k2, d3)));
            }
            for (const auto i : range0(tuples.size()))
-             count(parts ? &parts->own[tuples[i].index] : nullptr, 2 * product_work<S>(d1 * double(x3.all), 1, slices_D) + 2 * product_work<S>(k1 * d3, 1, slices_K)
-                                                                      + product_work<S>(slices_Z[i], k1 * k3, slices_KK));
+             count(parts ? &parts->own[tuples[i].index] : nullptr,
+                   element_loops * (2 * product_work<S>(d1 * double(x3.all), 1, slices_D) + 2 * product_work<S>(k1 * d3, 1, slices_K)
+                                    + product_work<S>(slices_Z[i], k1 * k3, slices_KK)));
          });
        }
      }
@@ -1380,12 +1399,14 @@ template<scalar S, typename Shells> class MultiPoint {
 
    // Distributes the requests over 'parts' MPI ranks, such that the ranks have about the same work. The work is that of estimate(): the
    // traces of each function, and the composites F_AB, F_BC, F_CD, Y_A and Z_D, which each rank that needs them calculates once for all its
-   // functions. The parts are filled one after the other, each with the functions that need the least work for new composites, so
-   // that functions that share composites stay together. The division decides only about the balance, not about the results.
-   [[nodiscard]] std::vector<std::vector<std::size_t>> partition(const std::size_t parts) const {
+   // functions. The parts are filled one after the other up to a limit, each with the functions that need the least work for new
+   // composites, so that functions that share composites stay together; the limit is the smallest one found with which the parts
+   // suffice. 'work_of_parts' receives the estimated work of each part. The division decides only about the balance, not about the results.
+   [[nodiscard]] std::vector<std::vector<std::size_t>> partition(const std::size_t parts, std::vector<double> *work_of_parts = nullptr) const {
      std::vector<std::vector<std::size_t>> result(parts);
      std::vector<std::size_t> indices;
      for (const auto k : sorted_requests()) (vanishes(k) ? result.front() : indices).push_back(k);
+     if (work_of_parts) work_of_parts->assign(parts, 0.0);
      if (indices.empty()) return result;
      const auto batch = make_batch(indices, nullptr);
      BatchWork work;
@@ -1423,8 +1444,7 @@ template<scalar S, typename Shells> class MultiPoint {
          return static_cast<std::size_t>(ranges::find(batch.duals, DualId{side, name}) - batch.duals.begin());
        };
        const auto own = work.own.find(t.index);
-       // At least one operation, so that functions without estimated work are divided by their number
-       return items.emplace_back(Item{t.index, 1.0 + (own == work.own.end() ? 0.0 : own->second), {dual(Side::first, t.names.front()), dual(Side::last, t.names.back())}});
+       return items.emplace_back(Item{t.index, own == work.own.end() ? 0.0 : own->second, {dual(Side::first, t.names.front()), dual(Side::last, t.names.back())}});
      };
      for (const auto &t : batch.three) item(t).needs.push_back(three.at({t.names[0], t.names[1], t.channel}));
      std::map<std::pair<OperatorId, OperatorId>, std::size_t> middle_index; // as in make_batch()
@@ -1435,44 +1455,96 @@ template<scalar S, typename Shells> class MultiPoint {
        auto &needs = item(t).needs;
        needs.insert(needs.end(), {first_AB + t.left, first_CD + t.right, first_BC + m, first_traces[m] + j});
      }
-     std::vector<bool> assigned(items.size());
-     std::size_t left = items.size();
-     for (std::size_t part = 0; part < parts && left; part++) {
-       double remaining = 0;
-       std::vector<bool> counted(shared.size());
-       for (const auto i : range0(items.size())) {
-         if (assigned[i]) continue;
-         remaining += items[i].own;
-         for (const auto id : items[i].needs)
-           if (!counted[id]) {
-             counted[id] = true;
-             remaining += shared[id];
-           }
-       }
-       const double target = remaining / double(parts - part);
-       std::vector<bool> present(shared.size());
-       double load = 0;
-       while (left) {
-         std::size_t best = items.size();
-         double best_new = 0;
-         for (const auto i : range0(items.size())) {
-           if (assigned[i]) continue;
-           double cost = 0;
-           for (const auto id : items[i].needs)
-             if (!present[id]) cost += shared[id];
-           if (best == items.size() || cost < best_new) {
-             best = i;
-             best_new = cost;
+     struct Division {
+       std::vector<std::vector<std::size_t>> items; // [part]
+       std::vector<double> work;                    // [part]
+       [[nodiscard]] double largest() const { return *ranges::max_element(work); }
+     };
+     std::vector<std::vector<std::size_t>> users(shared.size()); // [composite]: the functions that need it
+     for (const auto i : range0(items.size()))
+       for (const auto id : items[i].needs) users[id].push_back(i);
+     // The division for a limit of the work of a part, if the parts suffice for it. A part exceeds the limit if its first function does.
+     const auto divide = [&](const double limit) -> std::optional<Division> {
+       Division d{std::vector<std::vector<std::size_t>>(parts), std::vector<double>(parts, 0.0)};
+       std::vector<bool> assigned(items.size());
+       std::size_t left = items.size();
+       for (std::size_t part = 0; part < parts && left; part++) {
+         std::vector<bool> present(shared.size());
+         std::vector<double> new_work(items.size(), 0.0); // for the composites that the part does not have yet
+         for (const auto i : range0(items.size()))
+           for (const auto id : items[i].needs) new_work[i] += shared[id];
+         double load = 0; // with one operation more for each function, so that functions without estimated work are divided by their number
+         while (left) {
+           std::size_t next = items.size();
+           for (const auto i : range0(items.size()))
+             if (!assigned[i] && (next == items.size() || new_work[i] < new_work[next])) next = i;
+           const double added = items[next].own + new_work[next];
+           if (load > 0 && load + 1.0 + added > limit) break;
+           assigned[next] = true;
+           left--;
+           load += 1.0 + added;
+           d.work[part] += added;
+           d.items[part].push_back(next);
+           for (const auto id : items[next].needs) {
+             if (present[id]) continue;
+             present[id] = true;
+             for (const auto i : users[id]) new_work[i] -= shared[id];
            }
          }
-         const double added = items[best].own + best_new;
-         if (part + 1 < parts && load > 0 && load + 0.5 * added > target) break;
-         assigned[best] = true;
-         left--;
-         load += added;
-         for (const auto id : items[best].needs) present[id] = true;
-         result[part].push_back(items[best].request);
        }
+       if (left) return std::nullopt;
+       return d;
+     };
+     // Between the work of all functions divided by the number of parts, for which the parts suffice only if they share nothing, and the
+     // work of all functions, for which one part suffices
+     double high = double(items.size());
+     for (const auto x : shared) high += x;
+     for (const auto &i : items) high += i.own;
+     double low = high / double(parts);
+     auto best = divide(high);
+     for (int step = 0; step < 40 && high - low > 1e-3 * high; step++) {
+       const double limit = 0.5 * (low + high);
+       if (auto d = divide(limit)) {
+         high = limit;
+         if (d->largest() <= best->largest()) best = std::move(d);
+       } else
+         low = limit;
+     }
+     // Parts that remained empty take over the end of the part with the most work
+     const auto work_of = [&](const auto begin, const auto end) {
+       std::vector<bool> present(shared.size());
+       double sum = 0;
+       for (auto i = begin; i != end; ++i) {
+         sum += items[*i].own;
+         for (const auto id : items[*i].needs)
+           if (!present[id]) {
+             present[id] = true;
+             sum += shared[id];
+           }
+       }
+       return sum;
+     };
+     for (const auto empty : range0(parts)) {
+       if (!best->items[empty].empty()) continue;
+       std::size_t from = parts;
+       for (const auto part : range0(parts))
+         if (best->items[part].size() > 1 && (from == parts || best->work[part] > best->work[from])) from = part;
+       if (from == parts) break;
+       auto &list = best->items[from];
+       auto cut = list.begin() + 1;
+       double larger = std::numeric_limits<double>::infinity();
+       for (auto c = list.begin() + 1; c != list.end(); ++c)
+         if (const double x = std::max(work_of(list.begin(), c), work_of(c, list.end())); x < larger) {
+           larger = x;
+           cut = c;
+         }
+       best->items[empty].assign(cut, list.end());
+       list.erase(cut, list.end());
+       for (const auto part : {from, empty}) best->work[part] = work_of(best->items[part].begin(), best->items[part].end());
+     }
+     for (const auto part : range0(parts)) {
+       for (const auto i : best->items[part]) result[part].push_back(items[i].request);
+       if (work_of_parts) (*work_of_parts)[part] = best->work[part];
      }
      return result;
    }
