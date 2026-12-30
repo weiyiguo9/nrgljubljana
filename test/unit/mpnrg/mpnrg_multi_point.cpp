@@ -315,7 +315,7 @@ TYPED_TEST(MpnrgMultiPoint, expansion) {
     check("weights beyond the grid - literal expansion", clamped, 1e-13);
     check("sum of the weights - average with the density matrix of the seed", total, 1e-13);
     EXPECT_EQ(order, 0) << "the bins are not sorted";
-    if (g.grid().n_dec() == 2) EXPECT_GT(largest_clamped, 1e-3);
+    if (g.grid().n_dec() == 2) { EXPECT_GT(largest_clamped, 1e-3); }
   }
 }
 
@@ -393,19 +393,30 @@ TYPED_TEST(MpnrgMultiPoint, partition) {
         }
     const MultiPoint<S, ShellSource<S>> engine(source, data.chain.seed, operators, coupled(operators, many), *data.chain.sym, grid, options);
     const double total = engine.work(all(many.size()));
-    for (const std::size_t parts : {2, 4, 8, 32}) {
-      const auto division = engine.partition(parts);
+    std::size_t functions = 0; // that do not vanish
+    for (const auto k : range0(many.size())) functions += engine.work({k}) > 0 ? 1 : 0;
+    ASSERT_GT(functions, 100u);
+    ASSERT_LT(functions, 300u);
+    for (const std::size_t parts : {2, 4, 8, 32, 100, 300}) {
+      std::vector<double> estimated;
+      const auto division = engine.partition(parts, &estimated);
+      ASSERT_EQ(estimated.size(), parts);
       std::vector<int> calls(many.size());
+      std::size_t busy = 0;
       double largest = 0, sum = 0;
-      for (const auto &part : division) {
-        for (const auto k : part) calls[k]++;
-        const double work = engine.work(part);
+      for (const auto r : range0(parts)) {
+        for (const auto k : division[r]) calls[k]++;
+        const double work = engine.work(division[r]);
+        EXPECT_NEAR(estimated[r], work, 1e-12 * work) << parts << " parts";
+        busy += work > 0 ? 1 : 0;
         largest = std::max(largest, work);
         sum += work;
       }
       EXPECT_EQ(calls, std::vector<int>(many.size(), 1)) << parts << " parts";
-      EXPECT_LT(largest * double(parts), 1.5 * sum) << parts << " parts"; // 1.01 to 1.26 here
-      EXPECT_LT(sum, 1.25 * total) << parts << " parts";                  // 1.005 to 1.04 here
+      EXPECT_EQ(busy, std::min(parts, functions)) << parts << " parts"; // no rank is idle if there are enough functions
+      // With one or two functions for each part the balance is that of the single functions.
+      if (parts <= 32) { EXPECT_LT(largest * double(busy), 1.3 * sum) << parts << " parts"; } // 1.003 to 1.12 here
+      EXPECT_LT(sum, 1.25 * total) << parts << " parts";                                      // 1.005 to 1.09 here
     }
   }
 }
