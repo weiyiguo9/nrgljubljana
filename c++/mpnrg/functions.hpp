@@ -135,9 +135,9 @@ inline void scale(PsfEntry &entry, const double factor) {
     for (auto &w : *weights) w *= factor;
 }
 
-// sum += entry for functions of the same operators. Peaks at the same position are added. Those with weights up to 'smallest' are removed.
-// The peaks of binned functions stay sorted; exact energies are sorted in the same way.
-inline void add_entry(PsfEntry &sum, const PsfEntry &entry, const std::size_t axes, const double smallest) {
+// sum += entry for functions of the same operators. Peaks at the same position are added, and those that cancel exactly are removed. Small
+// weights stay until the sum is complete: see drop_small(). The peaks of binned functions stay sorted; exact energies are sorted in the same way.
+inline void add_entry(PsfEntry &sum, const PsfEntry &entry, const std::size_t axes) {
   sum.total_weight += entry.total_weight;
   for (std::size_t i = 0; i < sum.clamped_weight.size(); i++) sum.clamped_weight[i] += entry.clamped_weight.at(i);
   if (axes == 0) {
@@ -167,7 +167,7 @@ inline void add_entry(PsfEntry &sum, const PsfEntry &entry, const std::size_t ax
       std::complex<double> w = 0;
       const auto first = all[i];
       for (; i < all.size() && !less(first, all[i]); i++) w += all[i].entry->weights[all[i].i];
-      if (std::abs(w) <= smallest) continue;
+      if (w == std::complex<double>{}) continue;
       (sum.*positions).insert((sum.*positions).end(), at(first), at(first) + n);
       sum.weights.push_back(w);
     }

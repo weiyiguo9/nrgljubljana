@@ -353,15 +353,17 @@ void calculate_psfs(const Shells &snapshot, const DiagInfo<S> &diag_seed, const 
       const auto axes = requests[r].size() - 1;
       scale(term, coefficient);
       if (const auto it = sums.find(r); it != sums.end()) {
-        add_entry(it->second, term, axes, axes > 1 ? smallest_stored_weight : 0.0);
+        add_entry(it->second, term, axes);
         term = std::move(it->second);
         sums.erase(it);
       }
       term.operators = requests[r];
-      if (--missing[r] > 0)
+      if (--missing[r] > 0) {
         sums.emplace(r, std::move(term));
-      else
+      } else {
+        if (axes > 1 && canonical.terms[r].size() > 1) drop_small(term); // a sum of several functions: relative to its own weights
         sink(r, std::move(term));
+      }
     }
   };
   // Functions of one and two operators are cheap: rank 0 calculates them. With several ranks they are kept until the ranks have finished,

@@ -76,6 +76,32 @@ struct PsfSummary {
   return sum;
 }
 
+// Bins and peaks with weights up to this part of the sum of the absolute weights of their function are not stored. Rounding leaves such
+// weights in a large part of the bins of a function of four operators. The limit is relative, so that it does not depend on the size of the
+// operators (q is proportional to U): what is left out stays below 1e-9 of that sum for up to 1e9 bins.
+inline constexpr double smallest_stored_fraction = 1e-18;
+
+// Removes the peaks with weights up to 'fraction' of the sum of the absolute weights. The order of the others does not change.
+inline void drop_small(PsfEntry &entry, const double fraction = smallest_stored_fraction) {
+  const auto axes = entry.axes();
+  if (axes == 0 || entry.weights.empty()) return;
+  const double smallest = fraction * absolute_weight(entry.weights);
+  const auto compact = [&](auto &positions) {
+    if (positions.empty()) return;
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < entry.weights.size(); i++) {
+      if (std::abs(entry.weights[i]) <= smallest) continue;
+      if (kept != i)
+        for (std::size_t a = 0; a < axes; a++) positions[kept * axes + a] = positions[i * axes + a];
+      kept++;
+    }
+    positions.resize(kept * axes);
+  };
+  compact(entry.bins);
+  compact(entry.energies);
+  std::erase_if(entry.weights, [smallest](const std::complex<double> &w) { return std::abs(w) <= smallest; });
+}
+
 struct PsfFile {
   std::string generator;             // program that wrote the file, and its version
   std::string symtype = "QSZ";

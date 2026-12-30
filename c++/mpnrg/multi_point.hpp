@@ -72,9 +72,6 @@
 
 namespace NRG::mpnrg {
 
-// Bins and peaks with smaller weights are not stored. Rounding leaves such weights in a large part of the bins of a function of four operators.
-inline constexpr double smallest_stored_weight = 1e-20;
-
 struct MultiPointOptions {
   std::size_t threads = 1;    // for parallel_tasks()
   double memory = 4e9;        // limit in bytes
@@ -1119,7 +1116,9 @@ template<scalar S, typename Shells> class MultiPoint {
        next += x;
        x = S{};
      });
-     const auto stored = [](const S &x) { return std::abs(x) > smallest_stored_weight; };
+     double absolute = 0.0;
+     for (const auto &x : w) absolute += std::abs(x);
+     const auto stored = [smallest = smallest_stored_fraction * absolute](const S &x) { return std::abs(x) > smallest; };
      const auto peaks = static_cast<std::size_t>(ranges::count_if(w, stored));
      e.bins.reserve(peaks * axes);
      e.weights.reserve(peaks);
@@ -1677,7 +1676,7 @@ void exact_multi_point(const Shells &shells, const DiagInfo<S> &seed, const Oper
       const auto &A = *p.blocks[0], &B = *p.blocks[1], &C = *p.blocks[2];
       const auto add = [&](const S &w, const std::initializer_list<double> energies) {
         total += w;
-        if (std::abs(w) <= smallest_stored_weight) return;
+        if (w == S{}) return;
         e.energies.insert(e.energies.end(), energies);
         e.weights.push_back(w);
       };
@@ -1698,6 +1697,7 @@ void exact_multi_point(const Shells &shells, const DiagInfo<S> &seed, const Oper
         }
     }
     e.total_weight = total;
+    drop_small(e);
     sink(k, std::move(e));
   }
 }
