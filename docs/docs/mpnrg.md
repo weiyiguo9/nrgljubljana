@@ -203,7 +203,8 @@ that weights can be averaged over `z`.
 Discarded states whose weight in the density matrix is below $10^{-30}$ are omitted.
 
 If four operators are requested, the default range is longer by a factor of $2\cdot10^{1/n_{\rm dec}}$, because one of the energies is a sum of two
-grid points. For three and four operators, bins with weights below $10^{-20}$ are not written.
+grid points. For three and four operators, bins with weights up to $10^{-18}$ of the sum of the absolute values of all weights of the
+function are not written.
 
 `mpnrg_poles=true` writes all peaks with their exact energies instead. The number of peaks is that of the nonzero matrix elements, so
 use it for tests with small `keep` only. For three and four operators it requires a chain in which no states are discarded before the last shell.
