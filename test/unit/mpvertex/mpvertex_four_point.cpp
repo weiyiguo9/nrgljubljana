@@ -555,6 +555,64 @@ namespace {
     EXPECT_LT(difference, 0.1);
   }
 
+  // A PSF of three operators as the solver writes it: without <C> S[A, B] for a contact C with an average, which has the energy of S[A, B]
+  // for the operators beside C, and marked as connected.
+  PsfEntry without_disconnected_part(const Solution &solution, PsfEntry entry) {
+    if (entry.operators.size() != 3) return entry;
+    for (std::size_t c = 0; c < 3; c++) {
+      if (!has_expectation_value(entry.operators[c])) continue;
+      const auto average = solution.expectation_value(entry.operators[c]);
+      const auto pair    = solution.psf_entry({entry.operators[c == 0 ? 1 : 0], entry.operators[c == 2 ? 1 : 2]});
+      for (std::size_t i = 0; i < pair.peaks(); i++) {
+        entry.energies.push_back(c == 0 ? 0.0 : pair.energies[i]);
+        entry.energies.push_back(c == 2 ? 0.0 : pair.energies[i]);
+        entry.weights.push_back(-average * pair.weights[i]);
+      }
+      entry.total_weight -= average * pair.total_weight;
+      entry.connected = true;
+    }
+    return entry;
+  }
+
+  // The classes do not depend on where the disconnected part of the PSFs of three operators is subtracted. It contributes at zero transfer
+  // frequency.
+  TEST(FourPointVertex, ConnectedPsfsOfThreeOperators) {
+    const auto model = SmallSiam::generic_model(0.4, 0.05, true, 1);
+    const Solution solution(model);
+    const auto mesh      = matsubara_vertex_mesh(model.T, {-1, 0}, {0, 1}, {0, 1}, Channel::t);
+    const auto connected = [&solution](PsfEntry entry) { return without_disconnected_part(solution, std::move(entry)); };
+    const auto expected = evaluate_classes({{&solution}}, mesh), result = evaluate_classes({{&solution}, connected}, mesh);
+    double difference = 0.0, largest = 0.0;
+    for_each_point(expected, [&](const std::size_t w, const std::size_t c, const Eigen::Index i, const Eigen::Index j) {
+      difference = std::max(difference, std::abs(result.full[w].at(c)(i, j) - expected.full[w].at(c)(i, j)));
+      largest    = std::max(largest, std::abs(expected.full[w].at(c)(i, j)));
+    });
+    for (const auto &[key, tables] : expected.k2)
+      for (const std::size_t primed : {0u, 1u}) difference = std::max(difference, (result.k2.at(key)[primed].value - tables[primed].value).cwiseAbs().maxCoeff());
+    EXPECT_LT(difference, 1e-11 * largest);
+
+    // Without the subtraction in the program the classes are different, so the PSFs do contain a disconnected part.
+    std::size_t changed = 0;
+    for (const auto &names : required_psfs(3, all_components))
+      if (names.size() == 3 && connected(solution.psf_entry(names)).connected) changed++;
+    EXPECT_GT(changed, 0u);
+    // If only some PSFs of a correlator are connected, there is no correct subtraction.
+    const auto mixed = [&solution](PsfEntry entry) {
+      return entry.operators.size() == 3 && has_expectation_value(entry.operators[1]) ? without_disconnected_part(solution, std::move(entry)) : entry;
+    };
+    EXPECT_THROW(static_cast<void>(evaluate_classes({{&solution}, mixed}, mesh)), std::runtime_error);
+
+    // The sum rule for the total weights: those of connected PSFs add up to zero.
+    auto file = solution.psf_file(required_psfs(3, all_components));
+    const auto residual = [&model](const PsfFile &input) { return sum_rule_residual(merge_psf_files({{"file", input}}).twists[0], model.U); };
+    EXPECT_LT(residual(file), 1e-13);
+    for (auto &entry : file.entries) entry = connected(std::move(entry));
+    EXPECT_LT(residual(file), 1e-13);
+    for (auto &entry : file.entries)
+      if (entry.connected) entry.total_weight += 1e-3;
+    EXPECT_THROW(static_cast<void>(merge_psf_files({{"file", file}})), std::runtime_error); // not the sum of the weights
+  }
+
   TEST(FourPointClasses, RejectsWrongInput) {
     const Solution solution(SmallSiam::generic_model(0.4, 0.05, true, 1));
     const auto mesh     = matsubara_vertex_mesh(0.05, {0}, {0}, {0}, Channel::t);
@@ -577,10 +635,11 @@ namespace {
                    use(1.0, solution.psf_entry(*large));
                  }),
                  std::invalid_argument);
-    EXPECT_THROW(evaluate([&](const auto &use) {
-                   auto entry      = solution.psf_entry(*large);
-                   entry.connected = true;
-                   use(1.0, entry);
+    EXPECT_THROW(evaluate([&](const auto &use) { // some of the PSFs of a correlator are connected
+                   for (auto entry : file.entries) {
+                     entry.connected = entry.operators == *large;
+                     use(1.0, entry);
+                   }
                  }),
                  std::runtime_error);
     // Wrong normalization of large PSFs violates the anticommutator {d, d^dag} = 1.

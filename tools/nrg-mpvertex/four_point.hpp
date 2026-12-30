@@ -91,14 +91,25 @@ namespace NRG::Mpvertex {
       const auto twist = std::find_if(set_.twists.begin(), set_.twists.end(), [z](const Twist &t) { return std::abs(t.z - z) <= same_z; });
       if (twist == set_.twists.end() || !needs(entry.operators)) throw std::invalid_argument("This PSF is not needed.");
       const auto t = static_cast<std::size_t>(twist - set_.twists.begin());
-      if (entry.connected)
+      if (entry.connected && entry.operators.size() != 3)
         throw std::runtime_error(
-           fmt::format("The PSF of ({}) is marked as connected; the disconnected part of PSFs with more than two operators "
-                       "must not be subtracted.",
+           fmt::format("The PSF of ({}) is marked as connected; the disconnected part of PSFs of four operators must not be subtracted.",
                        fmt::join(entry.operators, " ")));
       if (!added_.insert({t, entry.operators}).second)
         throw std::invalid_argument(fmt::format("The PSF of ({}) is used twice.", fmt::join(entry.operators, " ")));
+      for (const auto &use : uses_.at(entry.operators)) {
+        const auto [it, first] = connected_.try_emplace({t, use.target}, entry.connected);
+        if (!first && it->second != entry.connected)
+          throw std::runtime_error(fmt::format("For z={}, the PSF of ({}) is {}marked as connected, unlike other PSFs of the same correlator.", z,
+                                               fmt::join(entry.operators, " "), entry.connected ? "" : "not "));
+      }
       return t;
+    }
+
+    // Whether the PSFs of a target for one z are without their disconnected parts: the solver writes those of three operators so.
+    [[nodiscard]] bool is_connected(const std::size_t twist, const std::size_t target) const {
+      const auto it = connected_.find({twist, target});
+      return it != connected_.end() && it->second;
     }
 
     // The partial sums of the frequencies of an ordering at all points of the targets, sorted and without repetitions. Different correlators, e.g.
@@ -210,7 +221,8 @@ namespace NRG::Mpvertex {
          [&spins = spin_configurations[configuration]](const unsigned composite) { return core_operators(spins, composite); });
     }
 
-    std::set<std::pair<std::size_t, OperatorNames>> added_; // position of z, operators
+    std::set<std::pair<std::size_t, OperatorNames>> added_;       // position of z, operators
+    std::map<std::pair<std::size_t, std::size_t>, bool> connected_; // [position of z, target]: PSFs marked as connected
   };
 
   class FourPointClasses : public FourPointTargets {
@@ -307,10 +319,12 @@ namespace NRG::Mpvertex {
     // Disconnected parts of the time-ordered correlators, with (-1)^(l-1) from the definition of a correlator of l operators:
     //   G[d_1, d^dag_2, d_3, d^dag_4]:  -beta delta(omega_12) G_12 G_34 + beta delta(omega_14) G_14 G_32,
     //   G[C, d_a, d^dag_c]:             -beta delta(omega_C) <C> G_ac,   and with the opposite sign for G[C, d^dag_c, d_a].
-    // They are those of each z, but contain the same self-energies as the total correlators.
+    // They are those of each z, but contain the same self-energies as the total correlators. PSFs that are marked as connected do not
+    // contain the second one.
     void subtract_disconnected() {
       const double beta = 1.0 / spectra_.T(), weight = 1.0 / static_cast<double>(set_.twists.size());
-      for (auto &target : targets_) {
+      for (std::size_t index = 0; index < targets_.size(); index++) {
+        auto &target      = targets_[index];
         const auto &spins = spin_configurations[target.configuration];
         for (std::size_t p = 0; p < target.frequencies.size(); p++) {
           const auto &n = target.frequencies[p];
@@ -320,7 +334,7 @@ namespace NRG::Mpvertex {
                 add_term(target, p, weight * beta * amputated_pair(0, 1, spins[0], n[0], t) * amputated_pair(2, 3, spins[2], n[2], t));
               if (n[0] + n[3] == 0 && spins[0] == spins[3])
                 add_term(target, p, -weight * beta * amputated_pair(0, 3, spins[0], n[0], t) * amputated_pair(2, 1, spins[2], n[2], t));
-            } else if (n[0] == 0) {
+            } else if (n[0] == 0 && !is_connected(t, index)) {
               const auto contact = contact_id(vertex_leg(spins, target.contact[0]), vertex_leg(spins, target.contact[1]));
               if (!has_expectation_value(contact)) continue;
               const bool ordered = target.legs[0] % 2 == 0; // the operator d precedes d^dag

@@ -276,8 +276,10 @@ namespace {
     }
   };
 
+  // 'connected': the PSFs of three operators are passed without their disconnected parts, as the solver writes them.
   Evaluated evaluate_classes(const std::vector<const Solution *> &solutions, const VertexMesh &mesh, const Broadening &broadening,
-                             const Components &components, const Merge merge = Merge::averaged, const std::optional<LogGrid> &grid = std::nullopt) {
+                             const Components &components, const Merge merge = Merge::averaged, const std::optional<LogGrid> &grid = std::nullopt,
+                             const bool connected = false) {
     std::vector<OperatorNames> small, large;
     for (const auto &names : required_psfs(4, components)) (names.size() > 2 ? large : small).push_back(names);
     std::vector<NamedPsfFile> files;
@@ -298,6 +300,7 @@ namespace {
          for (std::size_t i = 0; i < solutions.size(); i++)
            for (const auto &names : large) {
              auto entry = solutions[i]->psf_entry(names);
+             if (connected && names.size() == 3) entry = connected_psf(entry, set.twists[i], std::nullopt, 0.0);
              use(z(i), grid ? SmallSiam::binned(std::move(entry), *grid) : std::move(entry));
            }
        },
@@ -568,6 +571,30 @@ namespace {
     EXPECT_LT(both, 1e-10 * scale);
     EXPECT_LT(conjugation, 1e-10 * scale);
     EXPECT_LT(causality, 1e-13 * scale);
+  }
+
+  // The classes do not depend on where the disconnected part of the PSFs of three operators is subtracted.
+  TEST(KeldyshVertex, ConnectedPsfsOfThreeOperators) {
+    const auto model = SmallSiam::generic_model(0.4, 0.05, true, 1);
+    const Solution solution(model);
+    const Broadening broadening{Broadening::Kernel::log_gaussian, 0.3, 0.5 * model.T};
+    const Components components{0, 2};
+    const VertexMesh mesh{Channel::t, {-3, 0, 2}, {-1, 1}, {0, 2}, 0.11};
+    const auto expected = evaluate_classes({&solution}, mesh, broadening, components),
+               result   = evaluate_classes({&solution}, mesh, broadening, components, Merge::averaged, std::nullopt, true);
+    double difference = 0.0, largest = 0.0;
+    std::size_t tables = 0;
+    for (const auto &[key, k2] : expected.result.k2)
+      for (const std::size_t primed : {0u, 1u})
+        for (std::size_t k = 0; k < k2[primed].components.size(); k++) {
+          const auto &a = result.result.k2.at(key)[primed].components.at(k), &b = k2[primed].components[k];
+          difference    = std::max(difference, (a - b).cwiseAbs().maxCoeff());
+          largest       = std::max(largest, b.cwiseAbs().maxCoeff());
+          tables++;
+        }
+    EXPECT_GT(tables, 0u);
+    EXPECT_GT(largest, 1e-3);
+    EXPECT_LT(difference, 1e-11 * std::max(1.0, largest));
   }
 
   // Averages over z, and binned input on grids of different lengths

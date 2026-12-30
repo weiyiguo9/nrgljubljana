@@ -98,11 +98,11 @@ namespace NRG::Mpvertex {
     return peaks;
   }
 
-  // The PSF without its disconnected part. The peaks of the result are sorted.
+  // The PSF without its disconnected part, which a PSF that is marked as connected does not contain. The peaks of the result are sorted.
   [[nodiscard]] inline PsfEntry connected_psf(const PsfEntry &entry, const Twist &twist, const std::optional<mpnrg::LogGrid> &grid,
                                               const double zero_tol) {
     const auto axes = entry.axes();
-    auto peaks      = disconnected_part(entry.operators, twist, grid, zero_tol);
+    auto peaks      = entry.connected ? std::vector<detail::Peak>{} : disconnected_part(entry.operators, twist, grid, zero_tol);
     for (auto &peak : peaks) peak.weight = -peak.weight;
     const auto earlier = [](const detail::Peak &a, const detail::Peak &b) { return a.energies < b.energies; };
     std::stable_sort(peaks.begin(), peaks.end(), earlier);

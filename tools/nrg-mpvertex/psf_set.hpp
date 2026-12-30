@@ -34,6 +34,7 @@ struct LargePsf {
   double clamped_fraction = 0.0; // see detail::clamped_fraction()
   std::string file;
   std::size_t position = 0; // in the file
+  bool connected       = false; // without its disconnected part
 };
 
 // All PSFs of one twist.
@@ -78,7 +79,8 @@ inline void require_close(const double value, const double reference, const std:
 }
 
 inline void check_sum(const PsfEntry &entry, const std::string &name) {
-  if (entry.connected) return; // the convention for total_weight then depends on what was subtracted
+  // For two operators the convention for total_weight depends on what was subtracted. For three, it is the sum of the remaining weights.
+  if (entry.connected && entry.operators.size() < 3) return;
   Complex sum = 0.0;
   double scale = std::abs(entry.total_weight);
   for (const auto &w : entry.weights) {
@@ -117,7 +119,8 @@ class PsfMerger {
         add_small(name, twist, file.entry(k));
       } else {
         const auto s = file.summary(k);
-        twist.large_entries.emplace(names, LargePsf{s.total_weight, detail::clamped_fraction(s.clamped_weight, s.absolute_weight), name, k});
+        twist.large_entries.emplace(
+           names, LargePsf{s.total_weight, detail::clamped_fraction(s.clamped_weight, s.absolute_weight), name, k, s.connected});
       }
     }
   }
@@ -134,7 +137,7 @@ class PsfMerger {
         add_small(name, twist, std::move(entry));
       } else {
         detail::check_sum(entry, name);
-        twist.large_entries.emplace(entry.operators, LargePsf{entry.total_weight, detail::clamped_fraction(entry), name, k});
+        twist.large_entries.emplace(entry.operators, LargePsf{entry.total_weight, detail::clamped_fraction(entry), name, k, entry.connected});
       }
     }
   }
@@ -261,7 +264,7 @@ inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &re
 
 // The anticommutator {d_s, d^dag_s} = 1 at the beginning of a trace: the total weights of S[d_s, d^dag_s, R] and S[d^dag_s, d_s, R] add up
 // to that of S[R], if all three are present. It tests the normalization of the PSFs with three and four operators, in units of U^n for n
-// operators q in R.
+// operators q in R. PSFs of three operators that are marked as connected contain R - <R>: their weights add up to zero.
 [[nodiscard]] inline double large_sum_rule_residual(const Twist &twist, const double U) {
   double residual = 0.0;
   for (const auto &[names, summary] : twist.large_entries)
@@ -274,7 +277,9 @@ inline void require_psfs(const PsfSet &set, const std::vector<OperatorNames> &re
       const auto other     = twist.large_entries.find(exchanged);
       const auto remainder = twist.entries.find(rest);
       if (other == twist.large_entries.end() || remainder == twist.entries.end()) continue;
-      const double deviation = std::abs(summary.total_weight + other->second.total_weight - remainder->second.total_weight);
+      if (summary.connected != other->second.connected) continue; // an error that FourPointTargets::begin_psf() reports
+      const Complex expected = summary.connected ? Complex(0.0) : remainder->second.total_weight;
+      const double deviation = std::abs(summary.total_weight + other->second.total_weight - expected);
       const auto composite   = std::count_if(rest.begin(), rest.end(), [](const std::string &name) { return !name.starts_with("d"); });
       const double scale     = std::pow(std::abs(U), static_cast<double>(composite));
       if (deviation > 0.0) residual = std::max(residual, scale > 0.0 ? deviation / scale : deviation);

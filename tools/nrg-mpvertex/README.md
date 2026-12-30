@@ -135,12 +135,13 @@ The program stops if
 - the interaction is not $H_{\rm int}=Un_\uparrow n_\downarrow$. The form $U(n_\uparrow-1/2)(n_\downarrow-1/2)$ defines different
   operators $q$;
 - a PSF is missing for some $z$, or present twice. Use a smaller `--operators` to evaluate incomplete sets;
-- a PSF of three or four operators is marked as connected;
+- a PSF of four operators is marked as connected, or only some of the PSFs of three operators that belong to one correlator;
 - two files with the same $z$ have different values of the label `snapshot`;
 - the weights of a PSF do not add up to its total weight;
 - the sum rules $\lbrace d,d^\dagger\rbrace=1$, $\langle\lbrace q,d^\dagger\rbrace\rangle=\langle\lbrace d,q^\dagger\rbrace\rangle^*=H$ or
   $\langle\lbrace q,q^\dagger\rbrace\rangle=UH$ are violated by more than the tolerance, in units of 1, $U$ and $U^2$, or if the total weights of
-  $S[d,d^\dagger,R]$ and $S[d^\dagger,d,R]$ do not add up to that of $S[R]$, where $R$ is one or two further operators.
+  $S[d,d^\dagger,R]$ and $S[d^\dagger,d,R]$ do not add up to that of $S[R]$, where $R$ is one or two further operators, or to zero if they
+  are marked as connected.
 
 It prints a warning if more than 0.001 of a PSF lies beyond the grid, or if a weight at zero energy becomes negative when the
 disconnected part is subtracted.
@@ -298,7 +299,9 @@ $$
 -\beta\thinspace\delta_{\omega_1+\omega_2,0}\thinspace G_{12}G_{34}+\beta\thinspace\delta_{\omega_1+\omega_4,0}\thinspace G_{14}G_{32}
 $$
 
-in $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$, and $-\beta\thinspace\delta_{\omega_C,0}\langle C\rangle G[d_a,d_c^\dagger]$ in $G[C,d_a,d_c^\dagger]$ with a contact $C$.
+in $G[d_1,d^\dagger_2,d_3,d^\dagger_4]$, and $-\beta\thinspace\delta_{\omega_C,0}\langle C\rangle G[d_a,d_c^\dagger]$ in $G[C,d_a,d_c^\dagger]$ with a contact $C$. The second one
+is absent if the PSFs of three operators are marked as connected in the file: `nrg` then has calculated them with $C-\langle C\rangle$, see
+[the solver](../../docs/docs/mpnrg.md#partial-spectral-functions).
 
 ### Correlators of three and four operators on real frequencies
 
@@ -324,9 +327,10 @@ S^{\rm dis}[O_1,O_2,O_3,O_4]=S_{12}(\varepsilon_1)S_{34}(\varepsilon_3)\delta(\v
 +\delta(\varepsilon_3-\varepsilon_1)\int d\varepsilon\thinspace S_{14}(\varepsilon_1)S_{23}(\varepsilon)\delta(\varepsilon_2-\varepsilon_1-\varepsilon),
 $$
 
-and $\langle C\rangle S[d_a,d^\dagger_c]$ for a contact $C$. With bins, $\varepsilon_1+\varepsilon$ is divided between two grid points. The PSFs of the solver for two and for four operators
-differ by the errors of the bins and of the truncation, so a small part remains; it is largest where a bosonic frequency $\omega_r$ vanishes. In the same place, transitions without change of energy
-contribute a peak of the width $\gamma$, as in $K_1$.
+and $\langle C\rangle S[d_a,d^\dagger_c]$ for a contact $C$, at $(0,\varepsilon)$, $(\varepsilon,\varepsilon)$ or $(\varepsilon,0)$ if $C$ is the first, second or third operator. PSFs of
+three operators that are marked as connected do not contain it, and nothing is subtracted from them. With bins, $\varepsilon_1+\varepsilon$ is divided between two grid points. The PSFs of the
+solver for two and for four operators differ by the errors of the bins and of the truncation, so a small part remains; it is largest where a bosonic frequency $\omega_r$ vanishes. In the same
+place, transitions without change of energy contribute a peak of the width $\gamma$, as in $K_1$.
 
 ### Disconnected part and zero frequency
 
