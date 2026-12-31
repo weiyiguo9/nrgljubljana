@@ -151,13 +151,13 @@ disconnected part is subtracted.
 The equation numbers refer to [Lihm et al.](https://arxiv.org/abs/2310.12098), unless noted otherwise. The PSF
 
 $$
-S[O_1,O_2]{}(\varepsilon)=\sum_{ij}\rho_i\thinspace\langle i|O_1|j\rangle\langle j|O_2|i\rangle\thinspace\delta(\varepsilon-E_j+E_i)
+S\lbrack O_1,O_2\rbrack(\varepsilon)=\sum_{ij}\rho_i\thinspace\langle i|O_1|j\rangle\langle j|O_2|i\rangle\thinspace\delta(\varepsilon-E_j+E_i)
 $$
 
 contains neither a time ordering nor a commutator. With $\zeta=-1$ for two fermionic operators and $\zeta=1$ otherwise,
 
 $$
-G[O_1,O_2]{}(z)=\int d\varepsilon\thinspace\frac{S[O_1,O_2]{}(\varepsilon)-\zeta S[O_2,O_1]{}(-\varepsilon)}{z-\varepsilon},
+G\lbrack O_1,O_2\rbrack(z)=\int d\varepsilon\thinspace\frac{S\lbrack O_1,O_2\rbrack(\varepsilon)-\zeta S\lbrack O_2,O_1\rbrack(-\varepsilon)}{z-\varepsilon},
 $$
 
 where $z=i\omega$ for the time-ordered correlator $-\langle\mathcal{T}O_1(\tau)O_2\rangle$ on Matsubara frequencies. The frequency $\omega$ is that of $O_1$. In
@@ -168,7 +168,7 @@ G^{21}=G(\omega+i0),\qquad G^{12}=G(\omega-i0),\qquad G^{11}=0,
 $$
 
 $$
-G^{22}=-2\pi i\left(S[O_1,O_2]{}(\omega)+\zeta S[O_2,O_1]{}(-\omega)\right).
+G^{22}=-2\pi i\left(S\lbrack O_1,O_2\rbrack(\omega)+\zeta S\lbrack O_2,O_1\rbrack(-\omega)\right).
 $$
 
 These are the kernels of [Lee, Kugler and von Delft](https://arxiv.org/abs/2101.00708), Eqs. (7)–(10), for two operators.
@@ -279,7 +279,7 @@ With the partial sums $\Omega_j=i(\omega_{p_1}+\ldots+\omega_{p_j})$ and the sig
 ([Kugler, Lee and von Delft](https://arxiv.org/abs/2101.00707), Eqs. 39 and 45)
 
 $$
-G=\sum_p\mathrm{sgn}(p)\int d\varepsilon_1\ldots d\varepsilon_{l-1}\thinspace S[O_{p_1},\ldots,O_{p_l}]{}(\varepsilon_1,\ldots,\varepsilon_{l-1})
+G=\sum_p\mathrm{sgn}(p)\int d\varepsilon_1\ldots d\varepsilon_{l-1}\thinspace S\lbrack O_{p_1},\ldots,O_{p_l}\rbrack(\varepsilon_1,\ldots,\varepsilon_{l-1})
 \prod_{j=1}^{l-1}\frac{1}{\Omega_j-\varepsilon_j},
 $$
 
@@ -323,8 +323,10 @@ change the fermion parity, and with that for bosonic ones otherwise.
 The disconnected part contains $\delta$ functions of the frequencies. It is subtracted for each $z$ from the PSFs before they are broadened ([Lee, Kugler and von Delft](https://arxiv.org/abs/2101.00708), Eq. 78):
 
 $$
-S^{\rm dis}[O_1,O_2,O_3,O_4]=S_{12}(\varepsilon_1)S_{34}(\varepsilon_3)\delta(\varepsilon_2)-S_{13}(\varepsilon_1)S_{24}(\varepsilon_3)\delta(\varepsilon_2-\varepsilon_1-\varepsilon_3)
-+\delta(\varepsilon_3-\varepsilon_1)\int d\varepsilon\thinspace S_{14}(\varepsilon_1)S_{23}(\varepsilon)\delta(\varepsilon_2-\varepsilon_1-\varepsilon),
+\begin{aligned}
+S^{\rm dis}[O_1,O_2,O_3,O_4]={}&S_{12}(\varepsilon_1)S_{34}(\varepsilon_3)\delta(\varepsilon_2)-S_{13}(\varepsilon_1)S_{24}(\varepsilon_3)\delta(\varepsilon_2-\varepsilon_1-\varepsilon_3) \cr
+&+\delta(\varepsilon_3-\varepsilon_1)\int d\varepsilon\thinspace S_{14}(\varepsilon_1)S_{23}(\varepsilon)\delta(\varepsilon_2-\varepsilon_1-\varepsilon),
+\end{aligned}
 $$
 
 and $\langle C\rangle S[d_a,d^\dagger_c]$ for a contact $C$, at $(0,\varepsilon)$, $(\varepsilon,\varepsilon)$ or $(\varepsilon,0)$ if $C$ is the first, second or third operator. PSFs of
@@ -342,7 +344,7 @@ At zero bosonic Matsubara frequency, transitions without change of energy contri
 equivalent form
 
 $$
-G(0)=-\int d\varepsilon\left(S[O_1,O_2]{}(\varepsilon)+S[O_2,O_1]{}(-\varepsilon)\right)\frac{\tanh(\varepsilon/2T)}{\varepsilon}
+G(0)=-\int d\varepsilon\left(S\lbrack O_1,O_2\rbrack(\varepsilon)+S\lbrack O_2,O_1\rbrack(-\varepsilon)\right)\frac{\tanh(\varepsilon/2T)}{\varepsilon}
 $$
 
 for $\lvert\varepsilon\rvert\leq T$. It contains this term as the limit $\varepsilon\to0$, so no energy has to be classified as zero and there is no
