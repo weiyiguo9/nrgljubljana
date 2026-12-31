@@ -93,7 +93,7 @@ average. The entries that differ from the PSF above are marked as [`connected`](
 [grid](#frequency-grid): $S[A,C,B]$ contains $\langle C\rangle S[A,B](\varepsilon_1)\thinspace\delta(\varepsilon_2-\varepsilon_1)$. Each energy is divided
 between two grid points on its own, which assigns a part of this line to the cells beside it, whereas a program that reads the file can subtract
 $\langle C\rangle S[A,B]$ on the line only. In the calculation for the strong interaction in the
-[guide of `nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators),
+[guide of `nrg-mpvertex`](../../tools/nrg-mpvertex/#time-and-accuracy-of-the-classes-with-three-and-four-operators),
 with 8 bins per decade, the part that remained violated the symmetry of $K_2$ in the $t$ channel between $\nu$ and $-\nu$ at half filling by $0.08\thinspace U$, where $K_2$ reaches
 $1.7\thinspace U$. Without the averages the violation is $10^{-7}\thinspace U$.
 The Green function of $A$ and $B$ is
@@ -128,7 +128,7 @@ energies of $s$. Two rules complete the definition for truncated chains:
   first. The sum of the two grid points is then divided between grid points like any other energy.
 
 The second rule is not specified in the paper. It displaces a small $\varepsilon_2$ by up to the distance of the grid points at $\varepsilon_1$; the effect on the vertex
-is discussed in the [guide of `nrg-mpvertex`](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators).
+is discussed in the [guide of `nrg-mpvertex`](../../tools/nrg-mpvertex/#time-and-accuracy-of-the-classes-with-three-and-four-operators).
 
 For three and four operators the adjoint relation holds only for the total weight.
 
@@ -259,11 +259,11 @@ the results is proportional to the number of functions and to the third power of
 For a vertex at low temperature (`QS`, $\Lambda=4$, 18 shells, `keep=450` multiplets, the 277 functions of one spin component), one $z$ took 110 s, 500 s and 2600 s for 4, 8 and 16 bins per decade
 with 4 ranks of 8 threads on that cluster, and 160 s and 1700 s for `keep=300` and 700 with 8 bins. Each rank estimated $2.7\cdot10^{13}$ operations and 3.7 GB for 8 bins, and $1.7\cdot10^{14}$ operations and
 10 GB for 16. `psf.h5` has 0.4 GB, 1.0 GB and 6 GB. Four such runs, for four values of $z$, fit side by side on one node of 128 cores. The
-[results](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators) needed 16 bins.
+[results](../../tools/nrg-mpvertex/#time-and-accuracy-of-the-classes-with-three-and-four-operators) needed 16 bins.
 
 To reduce the cost, use `symtype=QS` if there is no magnetic field, and reduce first `mpnrg_bins`, then `keep` and the number of spin components. The number of Matsubara frequencies does not matter here. More bins
 than 4 per decade can be necessary, and at low temperatures the vertex needs a large `keep`, see the
-[example](https://github.com/rokzitko/nrgljubljana/blob/master/tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators). Compare the results for two values.
+[example](../../tools/nrg-mpvertex/#time-and-accuracy-of-the-classes-with-three-and-four-operators). Compare the results for two values.
 
 - `taskth` has an effect only in programs with [application OpenMP](parallelism.md). The gain depends on the computer. If the cores share the units for matrix products, as on
   Apple processors, it is small.
