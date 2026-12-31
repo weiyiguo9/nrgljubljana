@@ -74,7 +74,7 @@ The PSF of the operators $O_1,\ldots,O_\ell$ is the trace with the full density 
 excitation energies relative to the first state:
 
 $$
-S[O_1,\ldots,O_\ell](\varepsilon_1,\ldots,\varepsilon_{\ell-1})=\sum_{1,\ldots,\ell}
+S[O_1,\ldots,O_\ell]{}(\varepsilon_1,\ldots,\varepsilon_{\ell-1})=\sum_{1,\ldots,\ell}
 \rho_1\thinspace(O_1)_{12}\cdots(O_\ell)_{\ell1}\prod_{j=1}^{\ell-1}\delta(\varepsilon_j-E_{j+1}+E_1) .
 $$
 
@@ -90,7 +90,7 @@ $$
 
 which is the PSF without its disconnected part. Only $n_\sigma$ and the contacts $\lbrace q_\sigma,d^\dagger_\sigma\rbrace=Un_{\bar\sigma}$ have an
 average. The entries that differ from the PSF above are marked as [`connected`](hdf5-output.md#partial-spectral-functions-psfh5) in the file. The reason is the
-[grid](#frequency-grid): $S[A,C,B]$ contains $\langle C\rangle S[A,B](\varepsilon_1)\thinspace\delta(\varepsilon_2-\varepsilon_1)$. Each energy is divided
+[grid](#frequency-grid): $S[A,C,B]$ contains $\langle C\rangle S[A,B]{}(\varepsilon_1)\thinspace\delta(\varepsilon_2-\varepsilon_1)$. Each energy is divided
 between two grid points on its own, which assigns a part of this line to the cells beside it, whereas a program that reads the file can subtract
 $\langle C\rangle S[A,B]$ on the line only. In the calculation for the strong interaction in the
 [guide of `nrg-mpvertex`](../../tools/nrg-mpvertex/#time-and-accuracy-of-the-classes-with-three-and-four-operators),
@@ -99,7 +99,7 @@ $1.7\thinspace U$. Without the averages the violation is $10^{-7}\thinspace U$.
 The Green function of $A$ and $B$ is
 
 $$
-G_{AB}(z)=\int d\varepsilon\left[\frac{S[A,B](\varepsilon)}{z-\varepsilon}\mp\frac{S[B,A](\varepsilon)}{z+\varepsilon}\right],
+G_{AB}(z)=\int d\varepsilon\left[\frac{S[A,B]{}(\varepsilon)}{z-\varepsilon}\mp\frac{S[B,A]{}(\varepsilon)}{z+\varepsilon}\right],
 $$
 
 with the upper sign for bosonic and the lower one for fermionic operators; at $z=0$ a bosonic function has an additional term from states of equal energy.
@@ -108,13 +108,13 @@ The sum over the complete basis of discarded states is, for each shell, the sum 
 states without KK, which is represented by the later shells:
 
 $$
-S[A,B](\varepsilon)=\sum_N\sum_{XY=DD,DK,KD}\sum_{s\in X,\thinspace t\in Y}(\rho_XA_{XY})_{st}(B_{YX})_{ts}\thinspace\delta(\varepsilon-E_t+E_s) .
+S[A,B]{}(\varepsilon)=\sum_N\sum_{XY=DD,DK,KD}\sum_{s\in X,\thinspace t\in Y}(\rho_XA_{XY})_{st}(B_{YX})_{ts}\thinspace\delta(\varepsilon-E_t+E_s) .
 $$
 
 The density matrix of the kept states is not diagonal. In KD the energy is that of the **row** index of $\rho$.
 The adjoint relation $S[A,B]=S[B^\dagger,A^\dagger]^{\ast}$ is therefore exact for the total weight and in the sectors DD and DK, but in KD only
 up to a truncation error. The [greater FDM spectrum](output-formats.md#operator-order-and-spectral-sign) `A-B` is
-$S[B^\dagger,A]^{\ast}$ and the lesser one $-s\thinspace S[B,A^\dagger](-\omega)$, also for complex matrix elements and truncated chains.
+$S[B^\dagger,A]^{\ast}$ and the lesser one $-s\thinspace S[B,A^\dagger]{}(-\omega)$, also for complex matrix elements and truncated chains.
 
 ### Three and Four Operators
 
@@ -388,11 +388,17 @@ $$
 The rows are therefore bras: the expansion coefficients of the ket $\lvert s\rangle$ are the complex conjugates. The index
 $i$ numbers the states of the added site from zero in `get(i)` and from one in the function-call operator and in the recalculation
 tables. The blocks in the order of $i$, side by side, form a square unitary matrix. A block with no columns belongs to
-an ancestor without kept states. It follows that
+an ancestor without kept states. It follows that an operator is transformed with the coefficients of the recalculation table as
 
-- an operator is transformed as $O_N = \sum U^{(i)} O_{N-1} U^{(j)\dagger}$ with the coefficients of the recalculation table;
-  the row of $O$ is the bra
-- a density matrix is reduced as $\rho_{N-1} = \sum U^{(i)\dagger} \rho_N U^{(i)}$
+$$
+O_N = \sum U^{(i)} O_{N-1} U^{(j)\dagger} ,
+$$
+
+where the row of $O$ is the bra, and that a density matrix is reduced as
+
+$$
+\rho_{N-1} = \sum U^{(i)\dagger} \rho_N U^{(i)} .
+$$
 
 The first shell is built from the seed in `data`. All states of the seed are kept. `previous_basis(Ninit)` is this seed.
 
