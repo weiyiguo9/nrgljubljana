@@ -3,6 +3,23 @@
 
 # NRG Ljubljana
 
+**Multipoint NRG (experimental).** This branch adds the partial spectral functions of up to four operators to `nrg`
+([Multipoint NRG](docs/docs/mpnrg.md)), and [`nrg-mpvertex`](tools/nrg-mpvertex/README.md), which calculates from them the
+self-energy and the four-point vertex on Matsubara and on real (Keldysh) frequencies. The implementation follows
+Kugler, Lee and von Delft, [Phys. Rev. X 11, 041006 (2021)](https://doi.org/10.1103/PhysRevX.11.041006),
+Lee, Kugler and von Delft, [Phys. Rev. X 11, 041007 (2021)](https://doi.org/10.1103/PhysRevX.11.041007), and, for the
+symmetric improved estimators, Lihm et al., [Phys. Rev. B 109, 125138 (2024)](https://doi.org/10.1103/PhysRevB.109.125138).
+It has been cross-checked against the Anderson-model results of the last paper and against exact diagonalization of small
+models, but it is still experimental.
+
+![Core of the vertex of the symmetric Anderson model at weak interaction: the Matsubara vertex and the real and imaginary parts of the causal Keldysh vertex as functions of the two fermionic frequencies](docs/docs/images/mpnrg/core-weak-interaction.png)
+
+The figure is one of these checks: the core of the vertex $\Gamma_{\uparrow\downarrow}(\nu,\nu',\omega=0)$ of the symmetric Anderson
+model at the weak interaction of Lihm et al., to be compared with the top row of their Fig. 16. At their strong interaction,
+$U/\Delta=5$ with the hybridization $\Delta$, the vertex at the lowest Matsubara frequencies is $1.61\thinspace U$ and the
+quasiparticle weight is 0.354, where the paper gives $1.6\thinspace U$ and 0.36. The guide of `nrg-mpvertex` has
+[the other comparisons](tools/nrg-mpvertex/README.md#time-and-accuracy-of-the-classes-with-three-and-four-operators).
+
 NRG Ljubljana implements Wilson's numerical renormalization group (NRG) for
 quantum impurity models. The continuum bath is logarithmically
 discretized and mapped to a Wilson chain, whose sites are added one by one to
